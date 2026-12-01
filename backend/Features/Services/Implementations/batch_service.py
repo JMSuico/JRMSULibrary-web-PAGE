@@ -12,16 +12,19 @@ from Features.Data.Enums.batch_status import BatchStatus
 from Features.Api.Serializers.cms_serializers import NewlyAcquiredBookSerializer
 
 class BatchService(IBatchService):
-    def __init__(self):
-        self.batch_repo = BatchRepository()
-        self.book_repo = NewlyAcquiredBookRepository()
-        self.recycle_repo = RecycleBinRepository()
+    def __init__(self, batch_repo=None, book_repo=None, recycle_repo=None, history_repo=None):
+        self.batch_repo = batch_repo or BatchRepository()
+        self.book_repo = book_repo or NewlyAcquiredBookRepository()
+        self.recycle_repo = recycle_repo or RecycleBinRepository()
+        self.history_repo = history_repo
 
     @transaction.atomic
     def create_batch(self, data: dict, user_id: int) -> Any:
         data_copy = dict(data)
-        # 1. Archive the previous display batch
+        # 1. Archive previous display batches with row locking so concurrent creates cannot leave two active
         current = self.batch_repo.get_current_display_batch()
+        if hasattr(self.batch_repo, 'clear_display_batch_flags'):
+            self.batch_repo.clear_display_batch_flags()
         if current:
             self.batch_repo.update_batch(current.id, {'status': BatchStatus.ARCHIVED, 'is_display_batch': False})
             self.batch_repo.record_history(current.id, "Archived Automatically", "Replaced by new batch", user_id)
@@ -93,9 +96,10 @@ class BatchService(IBatchService):
         # Validate & optimize cover image OUTSIDE @transaction.atomic so concurrent admin edits
         # do not hold open PostgreSQL locks while Pillow resizes/encodes images.
         files_copy = self._prepare_cover_files(files)
+        data_copy = {k: v for k, v in data.items() if k != 'cover_image'}
 
         with transaction.atomic():
-            updated_book = self.book_repo.update(book_id, data, files_copy)
+            updated_book = self.book_repo.update(book_id, data_copy, files_copy)
             if not updated_book:
                 return None
             self.batch_repo.record_history(

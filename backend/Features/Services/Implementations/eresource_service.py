@@ -106,7 +106,15 @@ class EResourceFileService(IEResourceFileService):
         return file_obj
 
     def update(self, id: int, data: dict):
-        updated = self._repo.update(id, data)
+        from Features.Helpers.idempotency_helper import IdempotencyHelper
+
+        data_copy = dict(data)
+        new_file = data_copy.get('file')
+        if new_file and hasattr(new_file, 'read'):
+            MalwareScannerHelper.verify_file_safety(new_file)
+            IdempotencyHelper.ensure_unique_upload_name(new_file)
+
+        updated = self._repo.update(id, data_copy)
         if updated and getattr(updated, 'file', None):
             try:
                 from Features.signals import trigger_background_file_extraction

@@ -67,6 +67,14 @@ export const prefetchRoute = (rawPath: string): void => {
   });
 };
 
+const ADMIN_IDLE_PREFETCH_ROUTES = [
+  '/admin/books',
+  '/admin/batch-history',
+  '/admin/sections',
+  '/admin/content',
+  '/admin/email',
+] as const;
+
 const scheduleIdlePrefetch = (routes: readonly string[]): (() => void) => {
   if (typeof window === 'undefined') return () => {};
 
@@ -77,13 +85,15 @@ const scheduleIdlePrefetch = (routes: readonly string[]): (() => void) => {
   const runQueue = (index: number): void => {
     if (cancelled || index >= routes.length) return;
     prefetchRoute(routes[index]);
-    timerId = setTimeout(() => runQueue(index + 1), 120);
+    timerId = setTimeout(() => runQueue(index + 1), 450);
   };
 
   if ('requestIdleCallback' in window) {
-    idleId = window.requestIdleCallback(() => runQueue(0), { timeout: 2000 });
+    idleId = window.requestIdleCallback(() => {
+      timerId = setTimeout(() => runQueue(0), 1500);
+    }, { timeout: 4000 });
   } else {
-    timerId = setTimeout(() => runQueue(0), 1200);
+    timerId = setTimeout(() => runQueue(0), 3500);
   }
 
   return () => {
@@ -101,4 +111,4 @@ export const startPublicIdlePrefetch = (): (() => void) =>
   scheduleIdlePrefetch(Object.keys(PUBLIC_ROUTE_IMPORTERS));
 
 export const startAdminIdlePrefetch = (): (() => void) =>
-  scheduleIdlePrefetch(Object.keys(ADMIN_ROUTE_IMPORTERS));
+  scheduleIdlePrefetch(ADMIN_IDLE_PREFETCH_ROUTES);

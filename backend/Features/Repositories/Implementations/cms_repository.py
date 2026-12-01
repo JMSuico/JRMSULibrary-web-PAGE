@@ -68,8 +68,13 @@ class ManagedLinkRepository(IManagedLinkRepository):
         return imported_count
 
     def update(self, id: int, data: dict):
-        ManagedLink.objects.filter(id=id).update(**data)
-        return self.get_by_id(id)
+        obj = self.get_by_id(id)
+        if not obj:
+            return None
+        for key, value in data.items():
+            setattr(obj, key, value)
+        obj.save()
+        return obj
 
     def delete(self, id: int) -> bool:
         obj = self.get_by_id(id)

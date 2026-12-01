@@ -24,21 +24,44 @@ class SettingsViewSet(viewsets.ViewSet):
         return Response(serializer.data)
 
     def create(self, request):
-        """Update the global site settings. We use create (POST) or put to act as an update since it's a singleton."""
-        # Get the existing settings instance to update in-place (singleton pattern).
-        # Passing the instance to the serializer ensures UPDATE behavior, not CREATE,
-        # so the ImageField correctly replaces the old file instead of failing validation.
-        # request.data in DRF with MultiPartParser already merges text fields AND files.
-        existing_settings = self.service.get_settings()
-        serializer = SiteSettingsSerializer(
-            existing_settings,
-            data=request.data,
-            partial=True
-        )
-        if serializer.is_valid():
-            settings = serializer.save()
-            return Response(SiteSettingsSerializer(settings).data, status=status.HTTP_200_OK)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        """Update the global site settings with image safety, WebP optimization, and atomic row lock."""
+        from django.db import transaction
+        from rest_framework.exceptions import ValidationError
+        from Features.Data.Models.site_settings_model import SiteSettings
+        from Features.Helpers.idempotency_helper import IdempotencyHelper
+        from Features.Helpers.image_optimizer_helper import ImageOptimizerHelper
+        from Features.Helpers.malware_scanner_helper import MalwareScannerHelper
+        from Features.Helpers.media_cleanup_helper import delete_stale_media_and_thumbnail
+
+        def _run():
+            mutable_data = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
+            bg_file = request.FILES.get('background_image')
+            if bg_file:
+                try:
+                    MalwareScannerHelper.verify_image_safety(bg_file)
+                    mutable_data['background_image'] = ImageOptimizerHelper.optimize_uploaded_image(bg_file)
+                except ValidationError as exc:
+                    return exc.detail, status.HTTP_400_BAD_REQUEST
+
+            existing_settings = self.service.get_settings()
+            with transaction.atomic():
+                locked_settings = SiteSettings.objects.select_for_update().filter(id=existing_settings.id).first() or existing_settings
+                old_bg = locked_settings.background_image.name if getattr(locked_settings, 'background_image', None) else ''
+                serializer = SiteSettingsSerializer(
+                    locked_settings,
+                    data=mutable_data,
+                    partial=True
+                )
+                if serializer.is_valid():
+                    updated_settings = serializer.save()
+                    if bg_file and old_bg:
+                        new_bg = updated_settings.background_image.name if getattr(updated_settings, 'background_image', None) else ''
+                        if new_bg != old_bg:
+                            transaction.on_commit(lambda name=old_bg: delete_stale_media_and_thumbnail(name))
+                    return SiteSettingsSerializer(updated_settings).data, status.HTTP_200_OK
+                return serializer.errors, status.HTTP_400_BAD_REQUEST
+
+        return IdempotencyHelper.execute(request, "settings.update", _run)
 
 
     @action(detail=False, methods=['get'], permission_classes=[permissions.AllowAny])

@@ -111,8 +111,28 @@ class EResourceFileRepository(IEResourceFileRepository):
         return EResourceFile.objects.create(**data)
 
     def update(self, id: int, data: dict):
-        EResourceFile.objects.filter(id=id).update(**data)
-        return self.get_by_id(id)
+        from django.db import transaction
+        from Features.Helpers.media_cleanup_helper import delete_stale_media_and_thumbnail
+
+        with transaction.atomic():
+            obj = EResourceFile.objects.select_for_update().select_related('department', 'department__parent').filter(id=id).first()
+            if not obj:
+                return None
+
+            old_file_name = obj.file.name if getattr(obj, 'file', None) else ''
+            file_replaced = 'file' in data and data['file'] is not None and not isinstance(data['file'], str)
+
+            for key, value in data.items():
+                if key == 'file' and isinstance(value, str):
+                    continue
+                setattr(obj, key, value)
+            obj.save()
+
+            if file_replaced and old_file_name:
+                new_file_name = obj.file.name if getattr(obj, 'file', None) else ''
+                if new_file_name != old_file_name:
+                    transaction.on_commit(lambda name=old_file_name: delete_stale_media_and_thumbnail(name))
+            return obj
 
     def delete(self, id: int) -> bool:
         obj = self.get_by_id(id)

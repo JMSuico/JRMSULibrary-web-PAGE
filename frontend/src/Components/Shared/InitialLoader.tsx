@@ -9,13 +9,19 @@ export const InitialLoader: React.FC<InitialLoaderProps> = ({ onComplete }) => {
   const [isFading, setIsFading] = useState(false);
 
   useEffect(() => {
-    // Show loader for 2.5 seconds, then fade out
+    let fadeTimer: ReturnType<typeof setTimeout> | null = null;
+    // Brisk initial welcome animation (650ms hold + 250ms fade) without blocking content for 3s
     const timer = setTimeout(() => {
       setIsFading(true);
-      setTimeout(onComplete, 500); // 500ms fade transition
-    }, 2500);
+      fadeTimer = setTimeout(onComplete, 250);
+    }, 650);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      if (fadeTimer !== null) {
+        clearTimeout(fadeTimer);
+      }
+    };
   }, [onComplete]);
 
   return (

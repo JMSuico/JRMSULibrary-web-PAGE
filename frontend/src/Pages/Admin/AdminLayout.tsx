@@ -4,12 +4,14 @@ import { AdminSidebar } from '@/src/Features/Admin/components/AdminSidebar';
 import { AdminTopbar } from '@/src/Features/Admin/components/AdminTopbar';
 import '@/src/LayoutStyles/admin.css';
 import { ToastProvider } from '@/src/Hooks/useToast';
+import { GlobalUploadSyncBridge } from '@/src/Components/Shared/GlobalUploadSyncBridge';
 import { userApi, User } from '@/src/Endpoints/userApi';
 import { ensureCsrfToken } from '@/src/Libs/apiClient';
 import { Loader2 } from 'lucide-react';
 import { PageTransition } from '@/src/Components/Shared/PageTransition';
 import { useGlobalAutoRefresh } from '@/src/Hooks/useGlobalAutoRefresh';
 import { clearAllAdminCaches } from '@/src/Libs/statePersistence';
+import { prefetchRoute } from '@/src/Libs/routePrefetch';
 
 /** Map route paths to human-readable page titles */
 const PAGE_TITLES: Record<string, string> = {
@@ -27,34 +29,36 @@ const PAGE_TITLES: Record<string, string> = {
   '/admin/recycle-bin': 'Recycle Bin',
 };
 
-const useAuth = () => {
+const useAuth = (initialPath: string) => {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
   const [user, setUser] = useState<User | null>(null);
 
   useEffect(() => {
+    // Load the active admin route chunk in parallel with session verification
+    prefetchRoute(initialPath);
+
     const checkAuth = async () => {
-      // Retry up to 2 times with a 600ms delay between attempts.
-      // A single brief 401 during page navigation should NOT immediately kick the user out.
-      let lastError: unknown = null;
+      // Retry transient 5xx/network hiccups briefly, but fail fast on explicit 401/403
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const currentUser = await userApi.me();
           setUser(currentUser);
           setIsAuthenticated(true);
           return; // success — stop retrying
-        } catch (err) {
-          lastError = err;
+        } catch (err: unknown) {
+          const status = (err as { status?: number })?.status;
+          if (status === 401 || status === 403) {
+            break;
+          }
           if (attempt < 1) {
-            // Wait 600ms before retrying
-            await new Promise(resolve => setTimeout(resolve, 600));
+            await new Promise(resolve => setTimeout(resolve, 350));
           }
         }
       }
-      // Only mark as unauthenticated after all retries are exhausted
       setIsAuthenticated(false);
     };
     checkAuth();
-  }, []);
+  }, [initialPath]);
 
   return { isAuthenticated, user, setUser };
 };
@@ -115,7 +119,8 @@ export default function AdminLayout() {
   const isLoggingOutRef = useRef<boolean>(false);
   const location = useLocation();
   const navigate = useNavigate();
-  const { isAuthenticated, user, setUser } = useAuth();
+  const initialPathRef = useRef(location.pathname);
+  const { isAuthenticated, user, setUser } = useAuth(initialPathRef.current);
 
   const pageTitle = PAGE_TITLES[location.pathname] ?? 'Admin Panel';
 
@@ -197,6 +202,7 @@ export default function AdminLayout() {
 
   return (
     <ToastProvider>
+      <GlobalUploadSyncBridge />
       <div className="admin-layout relative min-h-screen">
         {/* Background mesh gradient is handled in admin.css via .admin-layout */}
 

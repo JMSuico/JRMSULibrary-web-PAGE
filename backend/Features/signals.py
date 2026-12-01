@@ -221,8 +221,19 @@ def handle_research_reference_post_save(sender: Any, instance: Any, created: boo
 # --------------------------------------------------------------------------
 # 3. Global Timestamp & WebSocket Broadcaster
 # --------------------------------------------------------------------------
-def _flush_global_update_signal(invalidate_ai_context: bool) -> None:
-    """Persist SiteSettings updated_at and push WebSocket update after transaction commit."""
+def _bump_dashboard_summary_version_safely() -> None:
+    try:
+        from Features.Services.Implementations.report_service import ReportService
+        ReportService.bump_dashboard_summary_version()
+    except Exception:
+        pass
+
+
+def _flush_global_update_signal(invalidate_ai_context: bool, bump_summary: bool = False) -> None:
+    """Persist SiteSettings updated_at, refresh dashboard version if needed, and push WS update after commit."""
+    if bump_summary:
+        _bump_dashboard_summary_version_safely()
+
     if invalidate_ai_context:
         try:
             from django.core.cache import cache
@@ -263,6 +274,13 @@ def update_global_timestamp(sender: Any, **kwargs: Any) -> None:
     if getattr(sender._meta, "app_label", None) != "Features":
         return
 
+    bump_summary = sender.__name__ in {
+        "NewlyAcquiredBook",
+        "AcquisitionBatch",
+        "ContactMessage",
+        "Feedback",
+    }
+
     excluded_models = {
         "SiteSettings",
         "SiteVisit",
@@ -272,6 +290,8 @@ def update_global_timestamp(sender: Any, **kwargs: Any) -> None:
         "AIFaqCache",  # EXCLUDE to prevent AI chat questions from triggering admin screen reload storms!
     }
     if sender.__name__ in excluded_models:
+        if bump_summary:
+            transaction.on_commit(_bump_dashboard_summary_version_safely)
         return
 
     invalidate_ai_context = sender.__name__ in {
@@ -284,4 +304,6 @@ def update_global_timestamp(sender: Any, **kwargs: Any) -> None:
     }
 
     # Execute only after the surrounding DB transaction commits (or immediately if autocommit)
-    transaction.on_commit(lambda inv=invalidate_ai_context: _flush_global_update_signal(inv))
+    transaction.on_commit(
+        lambda inv=invalidate_ai_context, bump=bump_summary: _flush_global_update_signal(inv, bump)
+    )

@@ -35,7 +35,11 @@ class ReportViewSet(viewsets.ViewSet):
     def summary(self, request):
         report_type = request.query_params.get('type', 'summary')
         date_range = request.query_params.get('dateRange', 'this-month')
-        data = self._get_summary_data(report_type, date_range)
+        data = self.report_service.get_or_compute_summary(
+            report_type,
+            date_range,
+            lambda: self._get_summary_data(report_type, date_range),
+        )
         return Response(data)
 
     def _get_summary_data(self, report_type, date_range):

@@ -17,6 +17,16 @@ export interface QueuedRequest {
 const STORAGE_KEY = 'jrmsu_offline_queue_v1';
 const MAX_RETRIES = 5;
 
+const getCsrfTokenFromCookie = (): string => {
+  try {
+    if (typeof document === 'undefined' || !document.cookie) return '';
+    const match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+    return match ? decodeURIComponent(match[1]) : '';
+  } catch {
+    return '';
+  }
+};
+
 export const offlineQueue = {
   getQueue: (): QueuedRequest[] => {
     try {
@@ -76,11 +86,16 @@ export const offlineQueue = {
 
     for (const item of queue) {
       try {
+        const csrfToken = getCsrfTokenFromCookie();
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (csrfToken) {
+          headers['X-CSRFToken'] = csrfToken;
+        }
         const res = await fetch(item.endpoint.startsWith('http') ? item.endpoint : `/api${item.endpoint}`, {
           method: item.method,
-          headers: {
-            'Content-Type': 'application/json',
-          },
+          headers,
           body: item.body,
           credentials: 'include',
         });
@@ -90,8 +105,14 @@ export const offlineQueue = {
           window.dispatchEvent(new CustomEvent('offline_request_synced', {
             detail: { item }
           }));
+        } else if (res.status === 429 || res.status === 408 || res.status >= 500) {
+          // Transient throttle or server error: preserve for next retry
+          item.retryCount++;
+          if (item.retryCount < MAX_RETRIES) {
+            remaining.push(item);
+          }
         } else if (res.status >= 400 && res.status < 500) {
-          // Client error (validation), drop from queue to avoid infinite retry loop
+          // Client validation error: drop from queue to avoid infinite retry loop
           console.warn(`Dropped malformed queued request ${item.id} with status ${res.status}`);
         } else {
           // Server error 5xx, keep with backoff

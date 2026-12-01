@@ -29,12 +29,8 @@ class FeedbackViewSet(viewsets.ViewSet):
     def create(self, request):
         serializer = FeedbackSerializer(data=request.data)
         if serializer.is_valid():
-            x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
-            if x_forwarded_for:
-                ip_address = x_forwarded_for.split(',')[0].strip()
-            else:
-                ip_address = request.META.get('REMOTE_ADDR')
-
+            from core.middleware import get_client_ip
+            ip_address = get_client_ip(request)
             user_agent = request.META.get('HTTP_USER_AGENT', '')
 
             try:

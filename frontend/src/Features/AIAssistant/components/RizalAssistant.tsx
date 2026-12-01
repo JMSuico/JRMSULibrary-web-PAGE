@@ -325,6 +325,7 @@ export const RizalAssistant: React.FC<RizalAssistantProps> = ({ isHidden = false
 
   // Streaming scroll & abort controllers
   const chatContainerRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const isUserNearBottomRef = useRef(true);
   const abortControllerRef = useRef<AbortController | null>(null);
 
@@ -445,7 +446,10 @@ export const RizalAssistant: React.FC<RizalAssistantProps> = ({ isHidden = false
     : '/assets/rizal reading.mp4';
 
   useEffect(() => {
-    setVideoReady(false);
+    const vid = videoRef.current;
+    if (vid && vid.readyState >= 2) {
+      setVideoReady(true);
+    }
   }, [videoSrc]);
 
   const resetFormFields = () => {
@@ -1233,8 +1237,10 @@ export const RizalAssistant: React.FC<RizalAssistantProps> = ({ isHidden = false
           </div>
 
           <video
+            ref={videoRef}
             id="rizal-video"
             key={videoSrc}
+            preload="auto"
             autoPlay
             loop
             muted
@@ -1243,6 +1249,8 @@ export const RizalAssistant: React.FC<RizalAssistantProps> = ({ isHidden = false
             height="80"
             onLoadedData={() => setVideoReady(true)}
             onCanPlay={() => setVideoReady(true)}
+            onPlaying={() => setVideoReady(true)}
+            onError={() => setVideoReady(false)}
             className={`relative z-[1] w-full h-full object-cover rounded-full transition-opacity duration-300 ${
               videoReady ? 'opacity-100' : 'opacity-0'
             }`}

@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useIntersectionObserver } from '@/src/Hooks/useIntersectionObserver';
 import { libraryServices } from '@/src/Libs/Assets/data';
 import { cmsApi, ManagedFile, ManagedLink, PageContent } from '@/src/Endpoints/cmsApi';
-import { useAutoRefresh } from '@/src/Hooks/useAutoRefresh';
+import { useCachedQuery } from '@/src/Hooks/useCachedQuery';
 import { Loader2, Download, ExternalLink } from 'lucide-react';
 
 function extractTextBlocksFromHtml(html: string): string[] {
@@ -37,33 +37,40 @@ export const ServicesSection: React.FC = () => {
   const [activeTab, setActiveTab] = useState('all');
   const [openAccordion, setOpenAccordion] = useState<string | null>(null);
 
-  const [files, setFiles] = useState<ManagedFile[]>([]);
-  const [links, setLinks] = useState<ManagedLink[]>([]);
-  const [servicesContent, setServicesContent] = useState<PageContent | null>(null);
-  const [loading, setLoading] = useState(true);
+  const { data: rawFiles, isLoading: filesLoading } = useCachedQuery<ManagedFile[]>({
+    key: 'public:managed-files',
+    fetcher: () => cmsApi.getAllFiles(),
+    staleTimeMs: 15_000,
+    persistStorage: true,
+    listenCmsUpdate: true,
+  });
 
-  const loadData = async () => {
-    try {
-      const [f, l, c] = await Promise.all([
-        cmsApi.getAllFiles(),
-        cmsApi.getAllLinks(),
-        cmsApi.getAllContent()
-      ]);
-      setFiles(f.filter(file => file.is_active));
-      setLinks(l.filter(link => link.is_active));
-      setServicesContent(c.find(item => item.slug === 'our_services' || item.slug === 'library_services') || null);
-    } catch (e) {
-      console.error('Failed to load assets from CMS', e);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const { data: rawLinks, isLoading: linksLoading } = useCachedQuery<ManagedLink[]>({
+    key: 'public:managed-links',
+    fetcher: () => cmsApi.getAllLinks(),
+    staleTimeMs: 15_000,
+    persistStorage: true,
+    listenCmsUpdate: true,
+  });
 
-  useEffect(() => {
-    loadData();
-  }, []);
+  const { data: rawContents, isLoading: contentsLoading } = useCachedQuery<PageContent[]>({
+    key: 'public:page-content',
+    fetcher: () => cmsApi.getAllContent(),
+    staleTimeMs: 15_000,
+    persistStorage: true,
+    listenCmsUpdate: true,
+  });
 
-  useAutoRefresh(loadData, 30000);
+  const files = useMemo(() => (rawFiles ?? []).filter((file) => file.is_active), [rawFiles]);
+  const links = useMemo(() => (rawLinks ?? []).filter((link) => link.is_active), [rawLinks]);
+  const servicesContent = useMemo(
+    () => (rawContents ?? []).find((item) => item.slug === 'our_services' || item.slug === 'library_services') || null,
+    [rawContents],
+  );
+  const loading =
+    (filesLoading && rawFiles === undefined) ||
+    (linksLoading && rawLinks === undefined) ||
+    (contentsLoading && rawContents === undefined);
 
   const filteredServices = activeTab === 'all'
     ? libraryServices

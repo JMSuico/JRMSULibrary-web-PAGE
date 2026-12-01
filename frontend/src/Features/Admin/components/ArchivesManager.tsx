@@ -24,8 +24,9 @@ export function ArchivesManager({ active }: { active: boolean }) {
   const [selectedArchivedBatchIds, setSelectedArchivedBatchIds] = useState<Set<number>>(new Set());
   const [selectedArchivedReportIds, setSelectedArchivedReportIds] = useState<Set<number>>(new Set());
   const [isRemoving, setIsRemoving] = useState(false);
+  const [reopeningIds, setReopeningIds] = useState<Set<string>>(new Set());
 
-  const { showToast } = useToast();
+  const { showToast, upsertToast, updateToast } = useToast();
   const { undoState, triggerDelete, cancelDelete, executeNow } = useUndoDelete();
 
   const {
@@ -222,12 +223,19 @@ export function ArchivesManager({ active }: { active: boolean }) {
     );
     setSelectedArchivedBatchIds(new Set());
 
+    const bulkToastId = `archives-reopen-batches-${Date.now()}`;
+    upsertToast(bulkToastId, `Reopening 0 / ${count} batches...`, 'loading');
     try {
-      await processInChunks(ids, 10, (id: number) => batchApi.reopenBatch(id), (_, __, c) => showToast(`${c} items reopened.`, 'info'));
+      await processInChunks(
+        ids,
+        10,
+        (id: number) => batchApi.reopenBatch(id),
+        (_, __, c) => upsertToast(bulkToastId, `Reopening ${c} / ${count} batches...`, 'loading'),
+      );
       markLocalSave();
       revalidateCacheByPrefix('admin:batch');
       revalidateCacheByPrefix('admin:dashboard');
-      showToast(`Reopened ${count} batches`, 'success');
+      updateToast(bulkToastId, { message: `Reopened ${count} batches`, type: 'success' });
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           restoreNow();
@@ -237,7 +245,7 @@ export function ArchivesManager({ active }: { active: boolean }) {
       mutateBatches(
         batchesRef.current.map((b) => (idSet.has(b.id) ? { ...b, status: 'archived' as const } : b)),
       );
-      showToast('Failed to reopen some batches', 'error');
+      updateToast(bulkToastId, { message: 'Failed to reopen some batches', type: 'error' });
     }
   };
 
@@ -258,11 +266,18 @@ export function ArchivesManager({ active }: { active: boolean }) {
     }
     setSelectedArchivedReportIds(new Set());
 
+    const bulkReportToastId = `archives-unarchive-reports-${Date.now()}`;
+    upsertToast(bulkReportToastId, `Reopening 0 / ${count} reports...`, 'loading');
     try {
-      await processInChunks(ids, 10, (id: number) => reportApi.unarchiveReport(id), (_, __, c) => showToast(`${c} items reopened.`, 'info'));
+      await processInChunks(
+        ids,
+        10,
+        (id: number) => reportApi.unarchiveReport(id),
+        (_, __, c) => upsertToast(bulkReportToastId, `Reopening ${c} / ${count} reports...`, 'loading'),
+      );
       markLocalSave();
       revalidateCacheByPrefix('admin:archives');
-      showToast(`Unarchived ${count} reports`, 'success');
+      updateToast(bulkReportToastId, { message: `Unarchived ${count} reports`, type: 'success' });
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           restoreNow();
@@ -275,7 +290,7 @@ export function ArchivesManager({ active }: { active: boolean }) {
           results: [...(cachedArchivedReportsRef.current.results || []), ...itemsToRestore],
         });
       }
-      showToast('Failed to unarchive some reports', 'error');
+      updateToast(bulkReportToastId, { message: 'Failed to unarchive some reports', type: 'error' });
     }
   };
 
@@ -404,9 +419,15 @@ export function ArchivesManager({ active }: { active: boolean }) {
                       <td>
                         <div className="flex justify-end">
                           <button
-                            className="admin-btn admin-btn--secondary"
+                            className="admin-btn admin-btn--secondary disabled:opacity-40"
+                            disabled={reopeningIds.has(`batch:${batch.id}`)}
                             style={{ fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '6px' }}
                             onClick={async () => {
+                              const lockKey = `batch:${batch.id}`;
+                              if (reopeningIds.has(lockKey)) return;
+                              setReopeningIds((prev) => new Set(prev).add(lockKey));
+                              const toastId = `archives-reopen-${lockKey}-${Date.now()}`;
+                              upsertToast(toastId, `Reopening batch "${batch.name}"...`, 'loading');
                               captureNow(batch.id);
                               try {
                                 await batchApi.reopenBatch(batch.id);
@@ -418,7 +439,7 @@ export function ArchivesManager({ active }: { active: boolean }) {
                                 );
                                 revalidateCacheByPrefix('admin:batch');
                                 revalidateCacheByPrefix('admin:dashboard');
-                                showToast('Batch reopened successfully', 'success');
+                                updateToast(toastId, { message: 'Batch reopened successfully', type: 'success' });
                                 requestAnimationFrame(() => {
                                   requestAnimationFrame(() => {
                                     restoreNow();
@@ -426,12 +447,18 @@ export function ArchivesManager({ active }: { active: boolean }) {
                                 });
                               } catch (err: unknown) {
                                 const message = err instanceof Error ? err.message : 'Failed to reopen batch';
-                                showToast(message, 'error');
+                                updateToast(toastId, { message, type: 'error' });
                                 setLastAnchorId(batch.id);
                                 requestAnimationFrame(() => {
                                   requestAnimationFrame(() => {
                                     restoreNow(batch.id);
                                   });
+                                });
+                              } finally {
+                                setReopeningIds((prev) => {
+                                  const next = new Set(prev);
+                                  next.delete(lockKey);
+                                  return next;
                                 });
                               }
                             }}
@@ -559,9 +586,15 @@ export function ArchivesManager({ active }: { active: boolean }) {
                       <td>
                         <div className="flex justify-end">
                           <button
-                            className="admin-btn admin-btn--secondary"
+                            className="admin-btn admin-btn--secondary disabled:opacity-40"
+                            disabled={reopeningIds.has(`report:${report.id}`)}
                             style={{ fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '6px' }}
                             onClick={async () => {
+                              const lockKey = `report:${report.id}`;
+                              if (reopeningIds.has(lockKey)) return;
+                              setReopeningIds((prev) => new Set(prev).add(lockKey));
+                              const toastId = `archives-unarchive-${lockKey}-${Date.now()}`;
+                              upsertToast(toastId, `Reopening report "${report.title}"...`, 'loading');
                               captureNow(report.id);
                               try {
                                 await reportApi.unarchiveReport(report.id);
@@ -575,7 +608,7 @@ export function ArchivesManager({ active }: { active: boolean }) {
                                   });
                                 }
                                 revalidateCacheByPrefix('admin:archives');
-                                showToast('Report unarchived successfully', 'success');
+                                updateToast(toastId, { message: 'Report unarchived successfully', type: 'success' });
                                 requestAnimationFrame(() => {
                                   requestAnimationFrame(() => {
                                     restoreNow();
@@ -583,12 +616,18 @@ export function ArchivesManager({ active }: { active: boolean }) {
                                 });
                               } catch (err: unknown) {
                                 const message = err instanceof Error ? err.message : 'Failed to unarchive report';
-                                showToast(message, 'error');
+                                updateToast(toastId, { message, type: 'error' });
                                 setLastAnchorId(report.id);
                                 requestAnimationFrame(() => {
                                   requestAnimationFrame(() => {
                                     restoreNow(report.id);
                                   });
+                                });
+                              } finally {
+                                setReopeningIds((prev) => {
+                                  const next = new Set(prev);
+                                  next.delete(lockKey);
+                                  return next;
                                 });
                               }
                             }}

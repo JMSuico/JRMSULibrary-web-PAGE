@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useScrollRestoration, usePersistentState } from '@/src/Hooks';
 import { useIntersectionObserver } from '@/src/Hooks/useIntersectionObserver';
-import { useCmsUpdated } from '@/src/Hooks/useCmsUpdated';
+import { useCachedQuery } from '@/src/Hooks/useCachedQuery';
 import { cmsApi, ManagedFile } from '@/src/Endpoints/cmsApi';
 import { Loader2, FileText } from 'lucide-react';
 import { useLocation } from 'react-router';
@@ -47,11 +47,32 @@ const AdministrationPage = () => {
   const [ref, isVisible] = useIntersectionObserver({ threshold: 0.1 });
   const [activeTab, setActiveTab] = usePersistentState<string>('public:administration:activeTab', 'administration');
   const [orgImageOpen, setOrgImageOpen] = usePersistentState<boolean>('public:administration:orgImageOpen', false);
-  const [orgChartUrl, setOrgChartUrl] = useState<string | null>(null);
-  const [manualUrl, setManualUrl] = useState<string | null>(null);
-  const [allFiles, setAllFiles] = useState<ManagedFile[]>([]);
   const [expandedFileId, setExpandedFileId] = usePersistentState<number | null>('public:administration:expandedFileId', null);
-  const [loading, setLoading] = useState(true);
+
+  const { data: cmsFiles, isLoading: filesLoading } = useCachedQuery<ManagedFile[]>({
+    key: 'public:managed-files',
+    fetcher: () => cmsApi.getAllFiles(),
+    staleTimeMs: 15_000,
+    persistStorage: true,
+    listenCmsUpdate: true,
+  });
+
+  const loading = filesLoading && cmsFiles === undefined;
+
+  const { orgChartUrl, manualUrl, allFiles } = useMemo(() => {
+    const files = cmsFiles ?? [];
+    const orgChart =
+      files.find((f) => f.category === 'OrgStructure') ||
+      files.find((f) => f.name.toLowerCase().includes('org') || f.name.toLowerCase().includes('structure'));
+    const manual = files.find(
+      (f) => f.category !== 'OrgStructure' && (f.name.toLowerCase().includes('manual') || f.name.toLowerCase().includes('policy')),
+    );
+    return {
+      orgChartUrl: orgChart ? getFileUrl(orgChart.file) : null,
+      manualUrl: manual ? getFileUrl(manual.file) : null,
+      allFiles: files.filter((f) => f.is_active && (f.category === 'Manual' || !f.category)),
+    };
+  }, [cmsFiles]);
 
   useScrollRestoration({ storageKey: 'public:page:administration', isReady: !loading });
 
@@ -63,28 +84,6 @@ const AdministrationPage = () => {
       }
     }
   }, [location.hash, setActiveTab]);
-
-  const fetchAssets = async () => {
-    try {
-      const files = await cmsApi.getAllFiles();
-      const orgChart = files.find((f) => f.category === 'OrgStructure') || files.find((f) => f.name.toLowerCase().includes('org') || f.name.toLowerCase().includes('structure'));
-      const manual = files.find((f) => f.category !== 'OrgStructure' && (f.name.toLowerCase().includes('manual') || f.name.toLowerCase().includes('policy')));
-
-      if (orgChart) setOrgChartUrl(getFileUrl(orgChart.file));
-      if (manual) setManualUrl(getFileUrl(manual.file));
-      setAllFiles(files.filter((f) => f.is_active && (f.category === 'Manual' || !f.category)));
-    } catch (e) {
-      console.error('Failed to load administration assets from CMS', e);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchAssets();
-  }, []);
-
-  useCmsUpdated(fetchAssets);
 
   return (
     <section id="administration" className={`pt-28 pb-20 reveal ${isVisible ? 'visible' : ''}`} ref={ref as React.RefObject<HTMLElement>}>
@@ -131,6 +130,8 @@ const AdministrationPage = () => {
                       <img
                         src={orgChartUrl}
                         alt="JRMSU Library Organizational Structure Chart"
+                        decoding="async"
+                        fetchPriority="high"
                         className="w-full h-auto object-contain bg-white"
                       />
                       <div className="absolute inset-0 bg-primary/0 group-hover:bg-primary/10 transition-colors flex items-center justify-center">

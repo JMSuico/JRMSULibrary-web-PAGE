@@ -39,7 +39,9 @@ export function EditBatchModal({ isOpen, batch, onClose, onSubmit }: EditBatchMo
   return createPortal(
     <div
       className="fixed backdrop-blur-sm inset-0 ] flex items-center justify-center p-4 bg-black/60 animate-modal-overlay z-[9999]"
-      onClick={onClose}
+      onClick={() => {
+        if (!saving) onClose();
+      }}
     >
       <div
         className="bg-white rounded-xl shadow-xl w-full max-w-md overflow-hidden animate-modal-card"
@@ -50,7 +52,14 @@ export function EditBatchModal({ isOpen, batch, onClose, onSubmit }: EditBatchMo
             <PackageOpen size={18} className="text-navy" />
             <h2 className="text-lg font-semibold m-0">Edit Batch Details</h2>
           </div>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-600">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => {
+              if (!saving) onClose();
+            }}
+            className="text-gray-400 hover:text-gray-600 disabled:opacity-40 cursor-pointer"
+          >
             <X size={20} />
           </button>
         </div>

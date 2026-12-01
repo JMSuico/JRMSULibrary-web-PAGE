@@ -17,12 +17,27 @@ from Features.Data.Models.personnel_model import Personnel
 from Features.Data.Models.research_reference_model import ResearchReference
 
 class RecycleBinRepository(IRecycleBinRepository):
+    @staticmethod
+    def _clean_media_value(val: Any) -> Any:
+        if isinstance(val, str) and '/media/' in val:
+            cleaned = val.split('/media/')[-1]
+            return cleaned.split('?', 1)[0].split('#', 1)[0]
+        return val
+
+    def _auto_purge_if_due(self) -> None:
+        from django.core.cache import cache
+        try:
+            if cache.add("recycle_bin:auto_purge_guard", "1", timeout=3600):
+                self.delete_older_than(30)
+        except Exception:
+            self.delete_older_than(30)
+
     def get_all(self) -> List[Any]:
-        self.delete_older_than(30)
+        self._auto_purge_if_due()
         return list(RecycleBin.objects.all())
 
     def get_by_module(self, module: str) -> List[Any]:
-        self.delete_older_than(30)
+        self._auto_purge_if_due()
         return list(RecycleBin.objects.filter(source_module=module))
 
     def get_by_id(self, id: int) -> Optional[Any]:
@@ -52,8 +67,7 @@ class RecycleBinRepository(IRecycleBinRepository):
     def restore_entity(self, item: Any) -> bool:
         def _clean_urls(snap_dict):
             for k, v in snap_dict.items():
-                if isinstance(v, str) and '/media/' in v:
-                    snap_dict[k] = v.split('/media/')[-1]
+                snap_dict[k] = self._clean_media_value(v)
             return snap_dict
 
         try:
@@ -72,13 +86,17 @@ class RecycleBinRepository(IRecycleBinRepository):
                 )
 
                 for book_data in books_data:
-                    NewlyAcquiredBook.objects.create(
+                    cover_val = self._clean_media_value(book_data.get('cover_image'))
+                    create_kwargs = dict(
                         batch=batch,
                         title=book_data.get('title', ''),
                         author=book_data.get('author', ''),
                         accession_number=book_data.get('accession_number', ''),
                         category=book_data.get('category', ''),
                     )
+                    if cover_val:
+                        create_kwargs['cover_image'] = cover_val
+                    NewlyAcquiredBook.objects.create(**create_kwargs)
             elif item.source_module == 'CMS_CONTENT':
                 snap = _clean_urls(dict(item.data_snapshot))
                 snap.pop('id', None)

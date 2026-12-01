@@ -1,33 +1,58 @@
 import React, { useState } from 'react';
+import { Link } from 'react-router';
 import { useIntersectionObserver } from '@/src/Hooks/useIntersectionObserver';
-import { X } from 'lucide-react';
+import { X, Mail, Phone, ExternalLink, Copy, Check } from 'lucide-react';
 import { assets } from '@/src/Libs/Assets/data';
-import { settingsApi } from '@/src/Endpoints/settingsApi';
+import { settingsApi, type SiteSettings } from '@/src/Endpoints/settingsApi';
+import { useCachedQuery } from '@/src/Hooks/useCachedQuery';
+import { DefaultFloatingModalCard } from '@/src/Shared/DefaultFloatingModalCard';
+import { prefetchRoute } from '@/src/Libs/routePrefetch';
+
+const DEFAULT_FOOTER_SETTINGS: Pick<
+  SiteSettings,
+  'library_name' | 'contact_email' | 'alternate_email' | 'phone_number' | 'address'
+> = {
+  library_name: 'JRMSU Katipunan Campus Library',
+  contact_email: 'katipunan.library@jrmsu.edu.ph',
+  alternate_email: 'jrmsukclibrary@gmail.com',
+  phone_number: '',
+  address: 'Katipunan, Zamboanga del Norte',
+};
 
 export const Footer: React.FC = () => {
   const [ref, isVisible] = useIntersectionObserver({ threshold: 0.1 });
   const [isTermsOpen, setIsTermsOpen] = useState(false);
-  const [settings, setSettings] = useState<any>({
-    library_name: 'JRMSU Katipunan Campus Library',
-    contact_email: 'katipunan.library@jrmsu.edu.ph',
-    alternate_email: 'jrmsukclibrary@gmail.com',
-    phone_number: '',
-    address: 'Katipunan, Zamboanga del Norte'
+  const [isContactModalOpen, setIsContactModalOpen] = useState(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+
+  const { data: fetchedSettings } = useCachedQuery<SiteSettings>({
+    key: 'public:settings',
+    fetcher: () => settingsApi.getSettings(),
+    staleTimeMs: 15_000,
+    persistStorage: true,
+    listenCmsUpdate: true,
   });
 
-  React.useEffect(() => {
-    settingsApi.getSettings()
-      .then(data => {
-        if (data && data.library_name) {
-          setSettings(data);
-        }
-      })
-      .catch(err => console.error(err));
-  }, []);
+  const settings = fetchedSettings && fetchedSettings.library_name
+    ? fetchedSettings
+    : DEFAULT_FOOTER_SETTINGS;
+
+  const officialEmail = settings.contact_email || 'katipunan.library@jrmsu.edu.ph';
+  const alternativeEmail = settings.alternate_email || 'jrmsukclibrary@gmail.com';
+
+  const handleCopyText = (key: string, value: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(value).catch(() => {});
+    }
+    setCopiedField(key);
+    window.setTimeout(() => {
+      setCopiedField((prev) => (prev === key ? null : prev));
+    }, 2000);
+  };
 
   return (
     <>
-    <footer className={`bg-navy-dark text-gold-pale border-t-2 border-gold-light/30 pt-16 pb-8 reveal ${isVisible ? 'visible' : ''}`} ref={ref as any}>
+    <footer className={`bg-navy-dark text-gold-pale border-t-2 border-gold-light/30 pt-16 pb-8 reveal ${isVisible ? 'visible' : ''}`} ref={ref as React.RefObject<HTMLElement>}>
       <div className="max-w-max-width mx-auto px-4 md:px-gutter grid grid-cols-1 md:grid-cols-4 gap-10 mb-12">
         {/* Left column: Logo + tagline */}
         <div className="md:col-span-2">
@@ -55,9 +80,35 @@ export const Footer: React.FC = () => {
         <div>
           <h4 className="text-gold-light font-label-caps mb-6 uppercase tracking-wider text-xs">Quick Links</h4>
           <ul className="space-y-3 font-body-md text-sm">
-            <li><a className="text-on-primary-container hover:text-gold-pale transition-colors" href="#">Library Policies</a></li>
-            <li><a className="text-on-primary-container hover:text-gold-pale transition-colors" href="#contact">Contact Support</a></li>
-            <li><a className="text-on-primary-container hover:text-gold-pale transition-colors" href="#">Privacy Policy</a></li>
+            <li>
+              <Link
+                to="/services"
+                onMouseEnter={() => prefetchRoute('/services')}
+                onFocus={() => prefetchRoute('/services')}
+                onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+                className="text-on-primary-container hover:text-gold-pale transition-colors"
+              >
+                Library Policies
+              </Link>
+            </li>
+            <li>
+              <button
+                type="button"
+                onClick={() => setIsContactModalOpen(true)}
+                className="text-on-primary-container hover:text-gold-pale transition-colors bg-transparent border-none p-0 text-left cursor-pointer font-inherit"
+              >
+                Contact Support
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('open-legal-privacy-modal'))}
+                className="text-on-primary-container hover:text-gold-pale transition-colors bg-transparent border-none p-0 text-left cursor-pointer font-inherit"
+              >
+                Privacy Policy
+              </button>
+            </li>
             <li><a className="text-on-primary-container hover:text-gold-pale transition-colors" href="https://www.facebook.com/JRMSUkatipunanlibrary" target="_blank" rel="noopener noreferrer">Facebook Page</a></li>
           </ul>
         </div>
@@ -99,9 +150,9 @@ export const Footer: React.FC = () => {
       {/* Bottom bar */}
       <div className="max-w-max-width mx-auto px-4 md:px-gutter pt-8 border-t border-gold-light/10 flex flex-col md:flex-row justify-between items-center gap-3 opacity-70">
         <p className="text-sm text-center md:text-left shrink-0">
-          <a href="/admin/login" className="hover:text-gold-light transition-colors text-inherit decoration-transparent" title="Admin Portal">
+          <span className="hover:text-gold-light transition-colors text-inherit select-none cursor-default">
             © {new Date().getFullYear()} JRMSU-Katipunan Campus Library. All Rights Reserved.
-          </a>
+          </span>
         </p>
         
         <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-6 text-sm justify-center">
@@ -111,6 +162,101 @@ export const Footer: React.FC = () => {
         </div>
       </div>
     </footer>
+
+    {/* Fluid Responsive Contact Support Floating Modal */}
+    <DefaultFloatingModalCard
+      isOpen={isContactModalOpen}
+      onClose={() => setIsContactModalOpen(false)}
+      title="Contact Support"
+      subtitle="JRMSU Katipunan Campus Library"
+      size="md"
+      overlayClassName="z-[100]"
+    >
+      <div className="space-y-4 font-body-md text-sm text-gray-700">
+        <p className="text-gray-600 text-xs sm:text-sm leading-relaxed">
+          Reach out to our campus librarians through our official email channels or official Facebook page below.
+        </p>
+
+        {[
+          { key: 'official', label: 'Official Library Email', email: officialEmail },
+          { key: 'alternative', label: 'Alternative Email', email: alternativeEmail },
+        ].map(({ key, label, email }) => (
+          <div
+            key={key}
+            className="p-4 rounded-xl border border-gray-200 bg-gray-50/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="min-w-0">
+              <span className="inline-block text-[11px] font-bold uppercase tracking-wider text-navy/70 mb-1">
+                {label}
+              </span>
+              <p className="font-semibold text-navy-dark break-all text-sm sm:text-base">
+                {email}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <button
+                type="button"
+                onClick={() => handleCopyText(key, email)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-300 bg-white text-gray-700 hover:bg-gray-100 text-xs font-semibold transition-colors cursor-pointer"
+                aria-label={`Copy ${label.toLowerCase()}`}
+              >
+                {copiedField === key ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
+                <span>{copiedField === key ? 'Copied' : 'Copy'}</span>
+              </button>
+              <a
+                href={`mailto:${email}`}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-navy-mid text-white hover:bg-navy-dark text-xs font-semibold transition-colors no-underline shadow-xs"
+              >
+                <Mail size={14} />
+                <span>Email Us</span>
+              </a>
+            </div>
+          </div>
+        ))}
+
+        {/* Phone (if configured) & Official Facebook Link */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {settings.phone_number && (
+            <a
+              href={`tel:${settings.phone_number}`}
+              className="p-3.5 rounded-xl border border-gray-200 bg-white hover:border-navy/30 hover:bg-gray-50 transition-colors flex items-center gap-3 no-underline text-navy-dark min-w-0"
+            >
+              <span className="w-9 h-9 rounded-lg bg-navy/10 text-navy flex items-center justify-center shrink-0">
+                <Phone size={16} />
+              </span>
+              <div className="min-w-0">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-gray-500">Phone</span>
+                <span className="font-semibold text-xs sm:text-sm truncate block">{settings.phone_number}</span>
+              </div>
+            </a>
+          )}
+          <a
+            href="https://www.facebook.com/JRMSUkatipunanlibrary"
+            target="_blank"
+            rel="noopener noreferrer"
+            className={`p-3.5 rounded-xl border border-blue-200 bg-blue-50/60 hover:bg-blue-50 transition-colors flex items-center justify-between gap-3 no-underline text-navy-dark min-w-0 ${
+              settings.phone_number ? '' : 'sm:col-span-2'
+            }`}
+          >
+            <div className="min-w-0">
+              <span className="block text-[10px] font-bold uppercase tracking-wider text-facebook">Alternative Link (Official Facebook)</span>
+              <span className="font-semibold text-xs sm:text-sm truncate block">JRMSU Katipunan Campus Library</span>
+            </div>
+            <ExternalLink size={16} className="text-facebook shrink-0" />
+          </a>
+        </div>
+
+        <div className="pt-2 flex justify-end border-t border-gray-100">
+          <button
+            type="button"
+            onClick={() => setIsContactModalOpen(false)}
+            className="w-full sm:w-auto px-5 py-2 rounded-lg bg-navy-mid text-white hover:bg-navy-dark font-medium text-xs sm:text-sm transition-colors cursor-pointer"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    </DefaultFloatingModalCard>
 
     {/* Terms & Conditions Modal */}
     {isTermsOpen && (

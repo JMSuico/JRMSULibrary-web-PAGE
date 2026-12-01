@@ -152,12 +152,30 @@ TEMPLATES = [
 WSGI_APPLICATION = "core.wsgi.application"
 ASGI_APPLICATION = "core.asgi.application"
 
-# In-Memory backend for Channels (Prevents Redis timeouts during mass bulk saves)
-CHANNEL_LAYERS = {
-    "default": {
-        "BACKEND": "channels.layers.InMemoryChannelLayer",
-    },
-}
+# In-Memory backend fallback for Channels (auto-switches to channels_redis when installed + USE_REDIS=True)
+if os.environ.get("USE_REDIS", "False").lower() == "true":
+    try:
+        import channels_redis  # noqa: F401
+        CHANNEL_LAYERS = {
+            "default": {
+                "BACKEND": "channels_redis.core.RedisChannelLayer",
+                "CONFIG": {
+                    "hosts": [os.environ.get("REDIS_CACHE_URL", "redis://localhost:6379/1")],
+                },
+            },
+        }
+    except ImportError:
+        CHANNEL_LAYERS = {
+            "default": {
+                "BACKEND": "channels.layers.InMemoryChannelLayer",
+            },
+        }
+else:
+    CHANNEL_LAYERS = {
+        "default": {
+            "BACKEND": "channels.layers.InMemoryChannelLayer",
+        },
+    }
 
 
 import os
@@ -358,10 +376,13 @@ REST_FRAMEWORK = {
     # This prevents the '1999 seconds' error on collection browsing pages for anonymous users on Wi-Fi.
     "DEFAULT_VERSIONING_CLASS": "rest_framework.versioning.AcceptHeaderVersioning",
     "DEFAULT_THROTTLE_RATES": {
-        "anon": "5000/hour",       # Anonymous browsing (Local Books, Online Access)
-        "user": "10000/hour",      # Authenticated admin users
-        "login": "10/minute",      # Login attempts
-        "feedback": "30/hour",     # Feedback form
+        "anon": "5000/hour",          # Anonymous browsing (Local Books, Online Access)
+        "user": "10000/hour",         # Authenticated admin users
+        "admin_upload": "120/minute", # Burst-resilient admin upload/mutation queue
+        "contact_upload": "30/hour",  # Public attachment staging protection
+        "ai_chat": "60/minute",       # AI chatbot endpoint protection
+        "login": "10/minute",         # Login attempts
+        "feedback": "30/hour",        # Feedback form
     }
 }
 

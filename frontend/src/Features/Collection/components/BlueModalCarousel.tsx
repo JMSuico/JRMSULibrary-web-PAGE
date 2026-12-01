@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useEffect } from 'react';
-import { getImageUrl } from '@/src/Libs/apiClient';
+import { ProgressiveImage } from '@/src/Components/Shared/ProgressiveImage';
 import { createPortal } from 'react-dom';
 
 interface CarouselItem {
@@ -30,13 +30,13 @@ const BookDetailModal: React.FC<{ item: CarouselItem; onClose: () => void }> = (
     >
       {item.image && (
         <div className="w-28 h-28 md:w-32 md:h-32 mx-auto mb-5 rounded-2xl overflow-hidden flex-shrink-0">
-          <img
-            src={getImageUrl(item.image)}
+          <ProgressiveImage
+            src={item.image}
             alt={item.title}
             className="w-full h-full object-cover block"
-            loading="lazy"
+            loading="eager"
             draggable={false}
-            onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = '/assets/file-placeholder.png'; }}
+            fallbackSrc="/assets/file-placeholder.png"
           />
         </div>
       )}
@@ -140,13 +140,13 @@ export const BlueModalCarousel: React.FC<BlueModalCarouselProps> = ({
                 >
                   {item.image && (
                     <div className="w-24 h-24 md:w-32 md:h-32 rounded-xl overflow-hidden flex-shrink-0 mx-auto mb-4">
-                      <img
-                        src={getImageUrl(item.image)}
+                      <ProgressiveImage
+                        src={item.image}
                         alt={item.title}
                         className="w-full h-full object-cover block"
-                        loading="lazy"
+                        loading={pos === 'active' ? 'eager' : 'lazy'}
                         draggable={false}
-                        onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = '/assets/file-placeholder.png'; }}
+                        fallbackSrc="/assets/file-placeholder.png"
                       />
                     </div>
                   )}

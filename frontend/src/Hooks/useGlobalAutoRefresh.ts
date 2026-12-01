@@ -85,11 +85,15 @@ export function useGlobalAutoRefresh(intervalMs: number = 10000, onlyOnReconnect
         }
       };
 
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         if (ws !== socket) return;
+        const hadConnected = isWsConnected;
         ws = null;
         isWsConnected = false;
-        wasDisconnected = true; // Mark as disconnected so we refresh when it comes back
+        // Only treat unexpected disconnects or active-session drops as reconnect events
+        if (hadConnected || !event.wasClean) {
+          wasDisconnected = true;
+        }
         if (!isActive) return;
 
         if (retries >= MAX_WS_RETRIES) {

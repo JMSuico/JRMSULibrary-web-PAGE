@@ -34,9 +34,10 @@ export function RecycleBin() {
   });
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [isRemoving, setIsRemoving] = useState(false);
+  const [busyRowIds, setBusyRowIds] = useState<Set<number>>(new Set());
   const [confirmModal, setConfirmModal] = useState<{ isOpen: boolean; title: string; message: string; onConfirm: () => void } | null>(null);
 
-  const { showToast, removeToast } = useToast();
+  const { showToast, upsertToast, updateToast } = useToast();
   const debouncedSearch = useDebounce(searchQuery, 300);
 
   const {
@@ -139,21 +140,21 @@ export function RecycleBin() {
   const handleBulkRestore = async () => {
     if (selectedIds.length === 0) return;
     captureNow();
+    const count = selectedIds.length;
+    const toastId = `recycle-bulk-restore-${Date.now()}`;
+    upsertToast(toastId, `Restoring ${count} item(s)...`, 'loading');
     try {
       setIsRemoving(true);
-      const count = selectedIds.length;
       mutateItems(itemsRef.current.filter((i) => !selectedIds.includes(i.id)));
-      const toastId = showToast(`${count} items restoring in background...`, 'loading');
       await bulkApi.restore(selectedIds);
       markLocalSave();
       revalidateCacheByPrefix('admin:');
-      showToast(`${count} items queued for restoration`, 'success');
+      updateToast(toastId, { message: `${count} items queued for restoration`, type: 'success' });
       setSelectedIds([]);
-      removeToast(toastId);
       await fetchItems();
       scheduleDoubleRafRestore(null);
     } catch {
-      showToast('Failed to queue restoration', 'error');
+      updateToast(toastId, { message: 'Failed to queue restoration', type: 'error' });
       await fetchItems();
       scheduleDoubleRafRestore(null);
     } finally {
@@ -171,21 +172,21 @@ export function RecycleBin() {
       message: `Are you sure you want to permanently delete ${idsSnapshot.length} items? This action cannot be undone.`,
       onConfirm: async () => {
         captureNow();
+        const count = idsSnapshot.length;
+        const toastId = `recycle-bulk-delete-${Date.now()}`;
+        upsertToast(toastId, `Deleting ${count} item(s) permanently...`, 'loading');
         try {
           setIsRemoving(true);
-          const count = idsSnapshot.length;
           mutateItems(itemsRef.current.filter((i) => !idsSnapshot.includes(i.id)));
-          const toastId = showToast(`${count} items deleting in background...`, 'loading');
           await bulkApi.hardDelete(idsSnapshot);
           markLocalSave();
           revalidateCacheByPrefix('admin:recycle-bin');
-          showToast(`${count} items queued for permanent deletion`, 'success');
+          updateToast(toastId, { message: `${count} items queued for permanent deletion`, type: 'success' });
           setSelectedIds([]);
-          removeToast(toastId);
           await fetchItems();
           scheduleDoubleRafRestore(null);
         } catch {
-          showToast('Failed to queue permanent deletion', 'error');
+          updateToast(toastId, { message: 'Failed to queue permanent deletion', type: 'error' });
           await fetchItems();
           scheduleDoubleRafRestore(null);
         } finally {
@@ -196,22 +197,33 @@ export function RecycleBin() {
   };
 
   const handleRestore = async (id: number) => {
+    if (busyRowIds.has(id)) return;
     captureNow(id);
+    setBusyRowIds((prev) => new Set(prev).add(id));
+    const toastId = `recycle-restore-${id}-${Date.now()}`;
+    upsertToast(toastId, 'Restoring item...', 'loading');
     try {
       await recycleApi.restore(id);
       markLocalSave();
       revalidateCacheByPrefix('admin:');
-      showToast('Item restored successfully', 'success');
+      updateToast(toastId, { message: 'Item restored successfully', type: 'success' });
       await fetchItems();
       scheduleDoubleRafRestore(null);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to restore item';
-      showToast(message, 'error');
+      updateToast(toastId, { message, type: 'error' });
       scheduleDoubleRafRestore(id);
+    } finally {
+      setBusyRowIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
   const handleDelete = (id: number) => {
+    if (busyRowIds.has(id)) return;
     captureNow(id);
     setConfirmModal({
       isOpen: true,
@@ -219,16 +231,25 @@ export function RecycleBin() {
       message: 'Are you sure you want to permanently delete this item? This action cannot be undone.',
       onConfirm: async () => {
         captureNow(id);
+        setBusyRowIds((prev) => new Set(prev).add(id));
+        const toastId = `recycle-delete-${id}-${Date.now()}`;
+        upsertToast(toastId, 'Deleting item permanently...', 'loading');
         try {
           await recycleApi.deletePermanently(id);
           markLocalSave();
           revalidateCacheByPrefix('admin:recycle-bin');
-          showToast('Item deleted permanently', 'success');
+          updateToast(toastId, { message: 'Item deleted permanently', type: 'success' });
           await fetchItems();
           scheduleDoubleRafRestore(null);
         } catch {
-          showToast('Failed to delete item', 'error');
+          updateToast(toastId, { message: 'Failed to delete item', type: 'error' });
           scheduleDoubleRafRestore(id);
+        } finally {
+          setBusyRowIds((prev) => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
         }
       },
     });
@@ -377,15 +398,19 @@ export function RecycleBin() {
                     <td>
                       <div className="flex justify-end gap-2">
                         <button
+                          type="button"
+                          disabled={busyRowIds.has(item.id) || isRemoving}
                           onClick={() => handleRestore(item.id)}
-                          className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-md transition-colors"
+                          className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-md transition-colors disabled:opacity-40 cursor-pointer"
                           title="Restore Item"
                         >
                           <RotateCcw size={18} />
                         </button>
                         <button
+                          type="button"
+                          disabled={busyRowIds.has(item.id) || isRemoving}
                           onClick={() => handleDelete(item.id)}
-                          className="p-1.5 text-red-500 hover:bg-red-50 rounded-md transition-colors"
+                          className="p-1.5 text-red-500 hover:bg-red-50 rounded-md transition-colors disabled:opacity-40 cursor-pointer"
                           title="Delete Permanently"
                         >
                           <Trash2 size={18} />

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { getImageUrl, ensureCsrfToken } from '@/src/Libs/apiClient';
+import { ensureCsrfToken } from '@/src/Libs/apiClient';
+import { ProgressiveImage } from '@/src/Components/Shared/ProgressiveImage';
 import {
   Bell, Menu, X, LogOut, Users, TrendingUp, Mail, Send, Calendar, Loader2, Key
 } from 'lucide-react';
@@ -323,7 +324,7 @@ export function AdminTopbar({ pageTitle, onToggleSidebar, user, onUserUpdate }: 
             onClick={() => setShowProfile(!showProfile)}
           >
             {user?.avatar_url && (
-              <img src={getImageUrl(user.avatar_url)} alt="Profile" className="w-full h-full object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+              <ProgressiveImage src={user.avatar_url} alt="Profile" className="w-full h-full object-cover" loading="eager" hideOnError />
             )}
             <span className="text-sm">{user?.first_name?.[0]?.toUpperCase() || 'A'}</span>
           </button>
@@ -335,7 +336,7 @@ export function AdminTopbar({ pageTitle, onToggleSidebar, user, onUserUpdate }: 
               <div className="w-20 h-20 rounded-full bg-navy text-white flex items-center justify-center text-3xl font-bold mb-3 shadow-md overflow-hidden relative">
                 <span className="select-none">{user.first_name?.[0]?.toUpperCase() || 'A'}</span>
                 {user.avatar_url && (
-                  <img src={getImageUrl(user.avatar_url)} alt="Profile" className="absolute inset-0 w-full h-full object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+                  <ProgressiveImage src={user.avatar_url} alt="Profile" className="absolute inset-0 w-full h-full object-cover" loading="eager" hideOnError />
                 )}
               </div>
               <h3 className="font-bold text-gray-900 text-lg">{user.first_name} {user.last_name}</h3>

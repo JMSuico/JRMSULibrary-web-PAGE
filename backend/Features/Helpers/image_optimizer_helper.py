@@ -67,18 +67,22 @@ class ImageOptimizerHelper:
         quality: int = DEFAULT_QUALITY,
     ):
         """
-        Resize and convert an uploaded raster image to compressed WebP ContentFile.
-        Returns None, SVGs, or unreadable/corrupted inputs untouched without raising.
+        Resize and convert an uploaded raster image to a unique-named compressed WebP ContentFile.
+        Raises ValidationError when a raster image is corrupt/unreadable so callers never persist broken files.
         """
         if uploaded_file is None:
             return None
+
+        import uuid
+        from rest_framework.exceptions import ValidationError
 
         original_name = getattr(uploaded_file, 'name', '') or 'image'
         base_name = os.path.basename(original_name)
         stem, ext = os.path.splitext(base_name)
         stem = stem or 'image'
+        ext_lower = ext.lower()
 
-        if ext.lower() == '.svg':
+        if ext_lower == '.svg':
             cls._safe_seek_zero(uploaded_file)
             return uploaded_file
 
@@ -90,11 +94,12 @@ class ImageOptimizerHelper:
                 prepared.save(buffer, format='WEBP', quality=quality, method=4)
 
             cls._safe_seek_zero(uploaded_file)
-            return ContentFile(buffer.getvalue(), name=f"{stem}.webp")
+            unique_suffix = uuid.uuid4().hex[:8]
+            return ContentFile(buffer.getvalue(), name=f"{stem}_{unique_suffix}.webp")
         except Exception as exc:
-            logger.warning("Image optimization fallback for '%s': %s", original_name, exc)
             cls._safe_seek_zero(uploaded_file)
-            return uploaded_file
+            logger.warning("Corrupt or unreadable uploaded image '%s': %s", original_name, exc)
+            raise ValidationError({"image": f"Uploaded image '{base_name}' is corrupted or unreadable."})
 
     @classmethod
     def get_thumbnail_path(cls, image_path: str) -> str:
@@ -256,6 +261,7 @@ class ImageOptimizerHelper:
                 fd, tmp_path = tempfile.mkstemp(prefix='.opt_', suffix=ext, dir=dir_name)
                 with os.fdopen(fd, 'wb') as tmp_file:
                     tmp_file.write(new_bytes)
+                os.chmod(tmp_path, 0o644)
                 os.replace(tmp_path, image_path)
             except Exception:
                 if tmp_path and os.path.exists(tmp_path):

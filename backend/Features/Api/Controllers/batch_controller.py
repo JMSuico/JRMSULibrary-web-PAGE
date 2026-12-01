@@ -8,6 +8,8 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from Features.Services.Implementations.batch_service import BatchService
 from Features.Services.Implementations.book_category_service import BookCategoryService
+from Features.Helpers.idempotency_helper import IdempotencyHelper
+from Features.Helpers.throttles import AdminUploadRateThrottle
 from Features.Api.Serializers.batch_serializer import (
     AcquisitionBatchSerializer,
     AcquisitionBatchDetailSerializer,
@@ -27,6 +29,11 @@ class AcquisitionBatchViewSet(viewsets.ViewSet):
             return [AllowAny()]
         return [IsAuthenticated()]
 
+    def get_throttles(self):
+        if self.action in ['books', 'book_detail', 'create', 'partial_update', 'close', 'archive', 'activate', 'reopen']:
+            return [AdminUploadRateThrottle()]
+        return super().get_throttles()
+
     def list(self, request):
         batches = self.service.get_all_batches()
         serializer = AcquisitionBatchSerializer(batches, many=True)
@@ -40,22 +47,28 @@ class AcquisitionBatchViewSet(viewsets.ViewSet):
         return Response(serializer.data)
 
     def create(self, request):
-        try:
-            batch = self.service.create_batch(request.data, request.user.id)
-            serializer = AcquisitionBatchSerializer(batch)
-            return Response(serializer.data, status=status.HTTP_201_CREATED)
-        except Exception as e:
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        def _run():
+            try:
+                batch = self.service.create_batch(request.data, request.user.id)
+                serializer = AcquisitionBatchSerializer(batch)
+                return serializer.data, status.HTTP_201_CREATED
+            except Exception as e:
+                return {"error": str(e)}, status.HTTP_400_BAD_REQUEST
+
+        return IdempotencyHelper.execute(request, "batches.create", _run)
 
     def partial_update(self, request, pk=None):
-        try:
-            batch = self.service.update_batch(pk, request.data, request.user.id)
-            if not batch:
-                return Response({"error": "Batch not found"}, status=status.HTTP_404_NOT_FOUND)
-            serializer = AcquisitionBatchSerializer(batch)
-            return Response(serializer.data)
-        except Exception as e:
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        def _run():
+            try:
+                batch = self.service.update_batch(pk, request.data, request.user.id)
+                if not batch:
+                    return {"error": "Batch not found"}, status.HTTP_404_NOT_FOUND
+                serializer = AcquisitionBatchSerializer(batch)
+                return serializer.data, status.HTTP_200_OK
+            except Exception as e:
+                return {"error": str(e)}, status.HTTP_400_BAD_REQUEST
+
+        return IdempotencyHelper.execute(request, f"batches.update.{pk}", _run)
 
     @action(detail=True, methods=['post'])
     def close(self, request, pk=None):
@@ -118,15 +131,18 @@ class AcquisitionBatchViewSet(viewsets.ViewSet):
     @action(detail=True, methods=['post'])
     def books(self, request, pk=None):
         """Add a book to a batch. Supports multipart/form-data for cover_image uploads."""
-        try:
-            # Merge query data with uploaded files
-            data = request.data.dict() if hasattr(request.data, 'dict') else dict(request.data)
-            files = request.FILES
-            book = self.service.add_book_to_batch(pk, data, files, request.user.id)
-            serializer = BatchBookSerializer(book, context={'request': request})
-            return Response(serializer.data, status=status.HTTP_201_CREATED)
-        except Exception as e:
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        def _run():
+            try:
+                data = request.data.dict() if hasattr(request.data, 'dict') else dict(request.data)
+                data.pop('cover_image', None)
+                files = request.FILES
+                book = self.service.add_book_to_batch(pk, data, files, request.user.id)
+                serializer = BatchBookSerializer(book, context={'request': request})
+                return serializer.data, status.HTTP_201_CREATED
+            except Exception as e:
+                return {"error": str(e)}, status.HTTP_400_BAD_REQUEST
+
+        return IdempotencyHelper.execute(request, f"batches.{pk}.books.create", _run)
 
     @action(detail=True, methods=['delete', 'patch'], url_path='books/(?P<book_id>[^/.]+)')
     def book_detail(self, request, pk=None, book_id=None):
@@ -140,16 +156,20 @@ class AcquisitionBatchViewSet(viewsets.ViewSet):
             except Exception as e:
                 return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         elif request.method == 'PATCH':
-            try:
-                data = request.data.dict() if hasattr(request.data, 'dict') else dict(request.data)
-                files = request.FILES
-                book = self.service.update_book_in_batch(pk, book_id, data, files, request.user.id)
-                if not book:
-                    return Response({"error": "Book not found in this batch"}, status=status.HTTP_404_NOT_FOUND)
-                serializer = BatchBookSerializer(book, context={'request': request})
-                return Response(serializer.data)
-            except Exception as e:
-                return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            def _run():
+                try:
+                    data = request.data.dict() if hasattr(request.data, 'dict') else dict(request.data)
+                    data.pop('cover_image', None)
+                    files = request.FILES
+                    book = self.service.update_book_in_batch(pk, book_id, data, files, request.user.id)
+                    if not book:
+                        return {"error": "Book not found in this batch"}, status.HTTP_404_NOT_FOUND
+                    serializer = BatchBookSerializer(book, context={'request': request})
+                    return serializer.data, status.HTTP_200_OK
+                except Exception as e:
+                    return {"error": str(e)}, status.HTTP_400_BAD_REQUEST
+
+            return IdempotencyHelper.execute(request, f"batches.{pk}.books.update.{book_id}", _run)
 
     @action(detail=True, methods=['get'])
     def history(self, request, pk=None):

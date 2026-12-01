@@ -118,22 +118,19 @@ def generic_bulk_delete_task(entity_type, ids, user_id=None):
     deleted_count = 0
     errors = []
     
-    with transaction.atomic():
-        for item_id in ids:
-            try:
-                # Most services implement delete(id, user_id=None) or delete(id)
-                # We try passing user_id, if it fails due to signature we just pass id
+    for item_id in ids:
+        try:
+            with transaction.atomic():
                 import inspect
                 sig = inspect.signature(service.delete)
                 if 'user_id' in sig.parameters:
                     res = service.delete(item_id, user_id=user_id)
                 else:
                     res = service.delete(item_id)
-                    
                 if res:
                     deleted_count += 1
-            except Exception as e:
-                errors.append(f"Failed to delete {item_id}: {str(e)}")
+        except Exception as e:
+            errors.append(f"Failed to delete {item_id}: {str(e)}")
                 
     return f"Successfully deleted {deleted_count} {entity_type}s. Errors: {len(errors)}"
 
@@ -143,14 +140,14 @@ def generic_bulk_restore_task(ids, user_id=None):
     service = RecycleBinService()
     
     restored_count = 0
-    with transaction.atomic():
-        for item_id in ids:
-            try:
+    for item_id in ids:
+        try:
+            with transaction.atomic():
                 res = service.restore_item(item_id)
                 if res:
                     restored_count += 1
-            except Exception as e:
-                pass
+        except Exception:
+            pass
     return f"Restored {restored_count} items"
 
 @shared_task
@@ -159,12 +156,12 @@ def generic_bulk_hard_delete_task(ids, user_id=None):
     service = RecycleBinService()
     
     deleted_count = 0
-    with transaction.atomic():
-        for item_id in ids:
-            try:
+    for item_id in ids:
+        try:
+            with transaction.atomic():
                 res = service.delete_permanently(item_id)
                 if res:
                     deleted_count += 1
-            except Exception as e:
-                pass
+        except Exception:
+            pass
     return f"Hard deleted {deleted_count} items"

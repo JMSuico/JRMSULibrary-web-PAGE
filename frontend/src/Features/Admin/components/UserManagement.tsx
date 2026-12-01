@@ -31,6 +31,8 @@ import {
 import { PAGE_SIZE_OPTIONS } from '@/src/Hooks/usePagination';
 import { useUndoDelete } from '@/src/Hooks/useUndoDelete';
 import { UndoDeleteToast } from '@/src/Components/Shared/UndoDeleteToast';
+import { compressUploadImageIfNeeded } from '@/src/Libs/imageUploadCompression';
+import { enqueueUploadJob } from '@/src/Libs/uploadJobManager';
 
 interface UsersBundle {
   users: User[];
@@ -49,7 +51,7 @@ export function UserManagement() {
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [confirmModal, setConfirmModal] = useState<{ isOpen: boolean; title: string; message: string; onConfirm: () => void } | null>(null);
-  const { showToast } = useToast();
+  const { showToast, upsertToast, updateToast, removeToast } = useToast();
   const { undoState, triggerDelete, cancelDelete, executeNow } = useUndoDelete();
 
   const {
@@ -138,7 +140,7 @@ export function UserManagement() {
     e.preventDefault();
     if (isSaving) return;
     setIsSaving(true);
-    showToast('Saving user...', 'info');
+    const saveToastId = `user-save-${editingUser?.id ?? 'new'}-${Date.now()}`;
 
     const form = e.currentTarget;
     const data: Partial<User> & { password?: string } = {
@@ -151,33 +153,55 @@ export function UserManagement() {
 
     const pwd = (form.querySelector('[name=password]') as HTMLInputElement).value;
     if (pwd) data.password = pwd;
+    const avatarFile = (form.querySelector('[name=avatar]') as HTMLInputElement).files?.[0];
+    upsertToast(saveToastId, `Saving user "${data.username || data.email}"...`, 'loading');
 
     try {
       captureNow();
-      let savedUser;
+      let savedUser: User;
       if (editingUser) {
         savedUser = await userApi.updateUser(editingUser.id, data);
       } else {
         savedUser = await userApi.createUser(data);
+        setEditingUser(savedUser);
       }
 
-      const avatarFile = (form.querySelector('[name=avatar]') as HTMLInputElement).files?.[0];
       if (avatarFile) {
+        removeToast(saveToastId);
+        const compressedAvatar = await compressUploadImageIfNeeded(avatarFile);
         const formData = new FormData();
-        formData.append('avatar', avatarFile);
-        await userApi.uploadAvatar(savedUser.id, formData);
+        formData.append('avatar', compressedAvatar);
+        await enqueueUploadJob({
+          module: 'users',
+          endpoint: `/users/${savedUser.id}/upload_avatar/`,
+          method: 'POST',
+          formData,
+          label: `avatar for "${savedUser.username}"`,
+          revalidatePrefixes: ['admin:users', 'admin:dashboard'],
+          onSuccess: async () => {
+            markLocalSave();
+            await refetch(true);
+          },
+          onError: () => {
+            void refetch(true);
+          },
+        });
+      } else {
+        updateToast(saveToastId, {
+          message: `User ${editingUser ? 'updated' : 'created'} successfully`,
+          type: 'success',
+        });
       }
 
       pendingRevealUserIdRef.current = savedUser.id;
       setLastAnchorId(String(savedUser.id));
       markLocalSave();
       revalidateCacheByPrefix('admin:users');
-      showToast(`User ${editingUser ? 'updated' : 'created'} successfully`, 'success');
       setIsModalOpen(false);
       await refetch(true);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'An error occurred while saving user';
-      showToast(message, 'error');
+      updateToast(saveToastId, { message, type: 'error' });
     } finally {
       setIsSaving(false);
     }
@@ -448,8 +472,10 @@ export function UserManagement() {
                 {editingUser ? 'Edit Admin User' : 'Create New Admin'}
               </h2>
               <button
-                onClick={() => setIsModalOpen(false)}
-                className="text-gray-400 hover:text-gray-600 transition"
+                type="button"
+                disabled={isSaving}
+                onClick={() => { if (!isSaving) setIsModalOpen(false); }}
+                className="text-gray-400 hover:text-gray-600 disabled:opacity-40 cursor-pointer transition"
               >
                 ×
               </button>

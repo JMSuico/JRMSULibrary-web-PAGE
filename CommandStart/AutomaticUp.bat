@@ -72,8 +72,13 @@ if /i "!MACHINE_ROLE!"=="MAINTENANCE" (
 
 set "LOCK_FILE=%TEMP%\jrmsu_startup.lock"
 
-:: 1. Single-Instance Initialization (Clean stale locks)
-del "!LOCK_FILE!" >nul 2>&1
+:: 1. Single-Instance Guard (Preserve active lock < 15 minutes; clear only stale locks)
+if exist "!LOCK_FILE!" (
+    powershell -NoProfile -Command "if (((Get-Date) - (Get-Item $env:LOCK_FILE).LastWriteTime).TotalMinutes -lt 15) { exit 0 } else { Remove-Item $env:LOCK_FILE -Force; exit 1 }" >nul 2>&1
+    if !errorlevel! equ 0 (
+        if "!BACKGROUND_MODE!"=="1" exit /b 0
+    )
+)
 echo %date% %time% > "!LOCK_FILE!"
 
 :: 1.05 Enforce 24/7 Server Always-Awake Power Policy on AC Power
@@ -324,15 +329,23 @@ set "WATCHDOG_VBS=!WATCHDOG_DIR!\Watchdog.vbs"
 >> "!WATCHDOG_BAT!" echo     if ^^!errorlevel^^! equ 0 exit /b 0
 >> "!WATCHDOG_BAT!" echo )
 >> "!WATCHDOG_BAT!" echo.
->> "!WATCHDOG_BAT!" echo :: 2. Verify Docker Container Status
->> "!WATCHDOG_BAT!" echo set "DOCKER_OK=0"
->> "!WATCHDOG_BAT!" echo docker ps --filter "name=frontend-webpage" --filter "status=running" 2^>nul ^| findstr /i "frontend-webpage" ^>nul 2^>^&1
->> "!WATCHDOG_BAT!" echo if ^^!errorlevel^^! equ 0 set "DOCKER_OK=1"
+>> "!WATCHDOG_BAT!" echo :: 2. Verify Docker Container & Health Status (all core services)
+>> "!WATCHDOG_BAT!" echo set "DOCKER_OK=1"
+>> "!WATCHDOG_BAT!" echo for %%%%S in ^(db redis backend celery-worker frontend-webpage frontend-admin^) do ^(
+>> "!WATCHDOG_BAT!" echo     docker ps --filter "name=%%%%S" --filter "status=running" 2^>nul ^| findstr /i "%%%%S" ^>nul 2^>^&1
+>> "!WATCHDOG_BAT!" echo     if ^^!errorlevel^^! neq 0 set "DOCKER_OK=0"
+>> "!WATCHDOG_BAT!" echo ^)
+>> "!WATCHDOG_BAT!" echo docker ps --filter "health=unhealthy" --format "{{.Names}}" 2^>nul ^| findstr /r "." ^>nul 2^>^&1
+>> "!WATCHDOG_BAT!" echo if ^^!errorlevel^^! equ 0 set "DOCKER_OK=0"
 >> "!WATCHDOG_BAT!" echo.
->> "!WATCHDOG_BAT!" echo :: 3. Verify Cloudflare Tunnel Status
+>> "!WATCHDOG_BAT!" echo :: 3. Verify Cloudflare Tunnel Status (Windows Service, standalone exe, or Docker container)
 >> "!WATCHDOG_BAT!" echo set "CF_OK=0"
 >> "!WATCHDOG_BAT!" echo sc query Cloudflared 2^>nul ^| findstr /i "RUNNING" ^>nul 2^>^&1 ^|^| tasklist /fi "imagename eq cloudflared.exe" 2^>nul ^| findstr /i "cloudflared.exe" ^>nul 2^>^&1
 >> "!WATCHDOG_BAT!" echo if ^^!errorlevel^^! equ 0 set "CF_OK=1"
+>> "!WATCHDOG_BAT!" echo if ^^!CF_OK^^! equ 0 ^(
+>> "!WATCHDOG_BAT!" echo     docker ps --filter "name=cloudflared" --filter "status=running" 2^>nul ^| findstr /i "cloudflared" ^>nul 2^>^&1
+>> "!WATCHDOG_BAT!" echo     if ^^!errorlevel^^! equ 0 set "CF_OK=1"
+>> "!WATCHDOG_BAT!" echo ^)
 >> "!WATCHDOG_BAT!" echo.
 >> "!WATCHDOG_BAT!" echo :: 4. Exit if both are running
 >> "!WATCHDOG_BAT!" echo if ^^^!DOCKER_OK^^^! equ 1 if ^^^!CF_OK^^^! equ 1 exit /b 0
@@ -656,12 +669,19 @@ if !errorlevel! neq 0 (
     docker-compose up -d
 )
 
-:: Refresh backend so newly pulled AI code is loaded fresh into memory
+:: Only restart backend if explicitly unhealthy/stopped (never kill active uploads on background watchdog runs)
 docker ps --filter "name=backend" --filter "status=running" | findstr /i "backend" >nul 2>&1
-if !errorlevel! equ 0 (
-    echo [REFRESH] Reloading backend ASGI worker to ensure newest AI code is active...
-    docker compose restart backend >nul 2>&1
-    echo [OK] Backend service online with live AI intent engine.
+if !errorlevel! neq 0 (
+    echo [HEALING] Backend container was not running. Starting backend...
+    docker compose up -d backend >nul 2>&1
+) else (
+    docker ps --filter "name=backend" --filter "health=unhealthy" | findstr /i "backend" >nul 2>&1
+    if !errorlevel! equ 0 (
+        echo [HEALING] Unhealthy backend detected. Restarting backend...
+        docker compose restart backend >nul 2>&1
+    ) else if "!BACKGROUND_MODE!"=="0" (
+        echo [OK] Backend service online and healthy.
+    )
 )
 
 :: Verify frontend container

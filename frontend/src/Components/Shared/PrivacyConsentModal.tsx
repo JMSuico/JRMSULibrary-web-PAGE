@@ -37,6 +37,22 @@ export const PrivacyConsentModal: React.FC<PrivacyConsentModalProps> = ({ isLoad
     onVisibilityChange?.(isVisible);
   }, [isVisible, onVisibilityChange]);
 
+  // Allow Footer "Privacy Policy" action to re-open Legal & Privacy Agreements cleanly
+  useEffect(() => {
+    const handleOpenLegalPrivacy = () => {
+      const today = new Date().toDateString();
+      const alreadyAcceptedToday = localStorage.getItem('jrmsu_privacy_consent_date') === today;
+      setActiveSection('privacy');
+      setHasScrolledToBottom(alreadyAcceptedToday);
+      setIsVisible(true);
+      requestAnimationFrame(() => {
+        contentRef.current?.scrollTo({ top: 0 });
+      });
+    };
+    window.addEventListener('open-legal-privacy-modal', handleOpenLegalPrivacy);
+    return () => window.removeEventListener('open-legal-privacy-modal', handleOpenLegalPrivacy);
+  }, []);
+
   // Scrollspy and Bottom Reach Detector
   const handleScroll = () => {
     if (!contentRef.current) return;

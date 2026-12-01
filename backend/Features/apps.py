@@ -22,12 +22,19 @@ class FeaturesConfig(AppConfig):
             
         if is_server:
             try:
-                from Features.Repositories.Implementations.user_repository import UserRepository
-                repo = UserRepository()
-                repo.clear_all_sessions_and_status()
-                print("Server starting: Successfully cleared all active sessions and online statuses.")
-            except Exception as e:
-                print(f"Exception in apps.py ready(): {e}")
+                from django.core.cache import cache
+                should_clear = cache.add("jrmsu:boot_session_clear_lock", "1", timeout=20)
+            except Exception:
+                should_clear = True
+
+            if should_clear:
+                try:
+                    from Features.Repositories.Implementations.user_repository import UserRepository
+                    repo = UserRepository()
+                    repo.clear_all_sessions_and_status()
+                    print("Server starting: Successfully cleared all active sessions and online statuses.")
+                except Exception as e:
+                    print(f"Exception in apps.py ready(): {e}")
 
             # Run catalog auto-seeding + background OCR daemon outside ready() critical path
             # so ASGI/WSGI server binds immediately without risking 502 startup timeouts.

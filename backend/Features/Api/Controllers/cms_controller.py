@@ -57,6 +57,12 @@ class LibraryInteriorImageViewSet(viewsets.ViewSet):
             return [permissions.AllowAny()]
         return [permissions.IsAuthenticated()]
 
+    def get_throttles(self):
+        if self.action in ['create', 'partial_update']:
+            from Features.Helpers.throttles import AdminUploadRateThrottle
+            return [AdminUploadRateThrottle()]
+        return super().get_throttles()
+
     def list(self, request):
         if not request.user.is_authenticated:
             data = self.service.get_gallery_images()
@@ -65,20 +71,30 @@ class LibraryInteriorImageViewSet(viewsets.ViewSet):
         return Response(LibraryInteriorImageSerializer(data, many=True).data)
 
     def create(self, request, *args, **kwargs):
-        ser = LibraryInteriorImageSerializer(data=request.data)
-        if ser.is_valid():
-            item = self.service.create(ser.validated_data)
-            return Response(LibraryInteriorImageSerializer(item).data, status=201)
-        return Response(ser.errors, status=400)
+        from Features.Helpers.idempotency_helper import IdempotencyHelper
+
+        def _run():
+            ser = LibraryInteriorImageSerializer(data=request.data)
+            if ser.is_valid():
+                item = self.service.create(ser.validated_data)
+                return LibraryInteriorImageSerializer(item).data, 201
+            return ser.errors, 400
+
+        return IdempotencyHelper.execute(request, "gallery.create", _run)
 
     def partial_update(self, request, pk=None, *args, **kwargs):
-        ser = LibraryInteriorImageSerializer(data=request.data, partial=True)
-        if ser.is_valid():
-            item = self.service.update(pk, ser.validated_data)
-            if item:
-                return Response(LibraryInteriorImageSerializer(item).data)
-            return Response(status=404)
-        return Response(ser.errors, status=400)
+        from Features.Helpers.idempotency_helper import IdempotencyHelper
+
+        def _run():
+            ser = LibraryInteriorImageSerializer(data=request.data, partial=True)
+            if ser.is_valid():
+                item = self.service.update(pk, ser.validated_data)
+                if item:
+                    return LibraryInteriorImageSerializer(item).data, 200
+                return None, 404
+            return ser.errors, 400
+
+        return IdempotencyHelper.execute(request, f"gallery.update.{pk}", _run)
 
     def destroy(self, request, pk=None):
         user_id = request.user.id if request.user.is_authenticated else None
@@ -137,6 +153,12 @@ class EResourceFileViewSet(viewsets.ViewSet):
             return [permissions.AllowAny()]
         return [permissions.IsAuthenticated()]
 
+    def get_throttles(self):
+        if self.action in ['create', 'partial_update']:
+            from Features.Helpers.throttles import AdminUploadRateThrottle
+            return [AdminUploadRateThrottle()]
+        return super().get_throttles()
+
     def list(self, request):
         if not request.user.is_authenticated:
             data = self.service.get_all_files()
@@ -145,25 +167,35 @@ class EResourceFileViewSet(viewsets.ViewSet):
         return Response(EResourceFileSerializer(data, many=True).data)
 
     def create(self, request, *args, **kwargs):
-        mutable_data = request.data.dict() if hasattr(request.data, 'dict') else dict(request.data)
-        uploaded_file = request.FILES.get('file')
+        from Features.Helpers.idempotency_helper import IdempotencyHelper
         from rest_framework.exceptions import ValidationError
-        try:
-            item = self.service.create(mutable_data, uploaded_file)
-            return Response(EResourceFileSerializer(item).data, status=201)
-        except ValidationError as e:
-            return Response(e.detail, status=400)
-        except Exception as e:
-            return Response({'error': str(e)}, status=400)
+
+        def _run():
+            mutable_data = request.data.dict() if hasattr(request.data, 'dict') else dict(request.data)
+            uploaded_file = request.FILES.get('file')
+            try:
+                item = self.service.create(mutable_data, uploaded_file)
+                return EResourceFileSerializer(item).data, 201
+            except ValidationError as e:
+                return e.detail, 400
+            except Exception as e:
+                return {'error': str(e)}, 400
+
+        return IdempotencyHelper.execute(request, "eresource_files.create", _run)
 
     def partial_update(self, request, pk=None, *args, **kwargs):
-        ser = EResourceFileSerializer(data=request.data, partial=True)
-        if ser.is_valid():
-            item = self.service.update(pk, ser.validated_data)
-            if item:
-                return Response(EResourceFileSerializer(item).data)
-            return Response(status=404)
-        return Response(ser.errors, status=400)
+        from Features.Helpers.idempotency_helper import IdempotencyHelper
+
+        def _run():
+            ser = EResourceFileSerializer(data=request.data, partial=True)
+            if ser.is_valid():
+                item = self.service.update(pk, ser.validated_data)
+                if item:
+                    return EResourceFileSerializer(item).data, 200
+                return None, 404
+            return ser.errors, 400
+
+        return IdempotencyHelper.execute(request, f"eresource_files.update.{pk}", _run)
 
     def destroy(self, request, pk=None):
         user_id = request.user.id if request.user.is_authenticated else None
@@ -334,17 +366,28 @@ class ManagedFileViewSet(viewsets.ViewSet):
             data = self.service.get_all()
         return Response(ManagedFileSerializer(data, many=True).data)
 
+    def get_throttles(self):
+        if self.action == 'create':
+            from Features.Helpers.throttles import AdminUploadRateThrottle
+            return [AdminUploadRateThrottle()]
+        return super().get_throttles()
+
     def create(self, request, *args, **kwargs):
-        mutable_data = request.data.dict() if hasattr(request.data, 'dict') else dict(request.data)
-        uploaded_file = request.FILES.get('file')
+        from Features.Helpers.idempotency_helper import IdempotencyHelper
         from rest_framework.exceptions import ValidationError
-        try:
-            item = self.service.create(mutable_data, uploaded_file)
-            return Response(ManagedFileSerializer(item).data, status=201)
-        except ValidationError as e:
-            return Response(e.detail, status=400)
-        except Exception as e:
-            return Response({'error': str(e)}, status=400)
+
+        def _run():
+            mutable_data = request.data.dict() if hasattr(request.data, 'dict') else dict(request.data)
+            uploaded_file = request.FILES.get('file')
+            try:
+                item = self.service.create(mutable_data, uploaded_file)
+                return ManagedFileSerializer(item).data, 201
+            except ValidationError as e:
+                return e.detail, 400
+            except Exception as e:
+                return {'error': str(e)}, 400
+
+        return IdempotencyHelper.execute(request, "managed_files.create", _run)
 
     def destroy(self, request, pk=None):
         user_id = request.user.id if request.user.is_authenticated else None

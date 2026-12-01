@@ -136,10 +136,10 @@ export function EmailMessage() {
   );
 
   const { undoState, triggerDelete, cancelDelete, executeNow } = useUndoDelete();
-  const { showToast, removeToast } = useToast();
+  const { showToast, upsertToast, updateToast, removeToast } = useToast();
   const [isRemoving, setIsRemoving] = useState(false);
   const [isBulkUpdating, setIsBulkUpdating] = useState(false);
-  const [replyModal, setReplyModal] = useState<{ message: ContactMessage; body: string; attachments: { file: File; id?: string }[] } | null>(null);
+  const [replyModal, setReplyModal] = useState<{ message: ContactMessage; body: string; attachments: { uid: string; file: File; id?: string }[] } | null>(null);
   const [bulkReplyModal, setBulkReplyModal] = useState<{ body: string } | null>(null);
   const [viewMessageModal, setViewMessageModal] = useState<ContactMessage | null>(null);
   const [actionLoading, setActionLoading] = useState<{ id: number; action: string } | null>(null);
@@ -1161,23 +1161,29 @@ export function EmailMessage() {
                   multiple={true}
                   maxSizeMB={10}
                   onFilesSelected={(files) => {
-                    const newFiles = files.map((f) => ({ file: f }));
+                    const newFiles = files.map((f, i) => ({
+                      uid: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 8)}`,
+                      file: f,
+                    }));
                     setReplyModal({ ...replyModal, attachments: [...replyModal.attachments, ...newFiles] });
                   }}
                   label="Click to attach files or drag and drop"
                   subLabel="Maximum file size: 10MB each"
                 />
                 <div className="mt-2 max-h-[150px] overflow-y-auto pr-1">
-                  {replyModal.attachments.map((att: { file: File; id?: string }, idx: number) => (
+                  {replyModal.attachments.map((att) => (
                     <AttachmentUploader
-                      key={`${att.file.name}-${idx}`}
+                      key={att.uid}
                       file={att.file}
                       onComplete={(id) => {
                         setReplyModal((prev) => {
                           if (!prev) return prev;
-                          const updated = [...prev.attachments];
-                          updated[idx] = { ...updated[idx], id };
-                          return { ...prev, attachments: updated };
+                          return {
+                            ...prev,
+                            attachments: prev.attachments.map((item) =>
+                              item.uid === att.uid ? { ...item, id } : item,
+                            ),
+                          };
                         });
                       }}
                       onError={(err) => {
@@ -1186,9 +1192,10 @@ export function EmailMessage() {
                       onRemove={() => {
                         setReplyModal((prev) => {
                           if (!prev) return prev;
-                          const updated = [...prev.attachments];
-                          updated.splice(idx, 1);
-                          return { ...prev, attachments: updated };
+                          return {
+                            ...prev,
+                            attachments: prev.attachments.filter((item) => item.uid !== att.uid),
+                          };
                         });
                       }}
                     />
@@ -1223,6 +1230,8 @@ export function EmailMessage() {
 
                   const sendId = Math.random().toString(36).substring(7);
                   setBackgroundSends((prev) => [...prev, { id: sendId, email: emailPayload.email }]);
+                  const sendToastId = `email-reply-${sendId}`;
+                  upsertToast(sendToastId, `Sending reply to ${emailPayload.email}...`, 'loading');
 
                   try {
                     let result;
@@ -1234,7 +1243,7 @@ export function EmailMessage() {
                     }
 
                     if (result.success) {
-                      showToast(`Reply sent to ${emailPayload.email}`, 'success');
+                      updateToast(sendToastId, { message: `Reply sent to ${emailPayload.email}`, type: 'success' });
                       setBackgroundSends((prev) => prev.filter((s) => s.id !== sendId));
                       pendingAnchorIdRef.current = emailPayload.id;
                       markLocalSave();
@@ -1242,10 +1251,13 @@ export function EmailMessage() {
                       revalidateCacheByPrefix('admin:dashboard');
                       await refetch(true);
                     } else {
-                      setBackgroundSends((prev) => prev.map((s) => (s.id === sendId ? { ...s, isError: true, errorMessage: result.detail || 'Failed to send' } : s)));
+                      const errDetail = result.detail || 'Failed to send';
+                      updateToast(sendToastId, { message: `Reply failed: ${errDetail}`, type: 'error' });
+                      setBackgroundSends((prev) => prev.map((s) => (s.id === sendId ? { ...s, isError: true, errorMessage: errDetail } : s)));
                     }
                   } catch (err: unknown) {
                     const errorMessage = err instanceof Error ? err.message : 'Network/SMTP Error';
+                    updateToast(sendToastId, { message: `Reply failed: ${errorMessage}`, type: 'error' });
                     setBackgroundSends((prev) => prev.map((s) => (s.id === sendId ? { ...s, isError: true, errorMessage } : s)));
                   }
                 }}

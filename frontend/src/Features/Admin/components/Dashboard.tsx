@@ -35,6 +35,7 @@ import { PAGE_SIZE_OPTIONS } from '@/src/Hooks/usePagination';
 import { useDebounce } from '@/src/Hooks/useDebounce';
 import { createPortal } from 'react-dom';
 import { dynamicAxis, extractValues } from '@/src/Libs/chartUtils';
+import { useUploadJobs } from '@/src/Libs/uploadJobManager';
 
 export function Dashboard() {
   const [showAllBooksModal, setShowAllBooksModal] = useState(false);
@@ -43,6 +44,9 @@ export function Dashboard() {
   });
   const debouncedBookSearch = useDebounce(bookSearch, 400);
   const { showToast } = useToast();
+  const pendingUploadJobs = useUploadJobs().filter(
+    (j) => j.status === 'queued' || j.status === 'uploading' || j.status === 'retrying',
+  );
 
   const { data, isLoading, error, refetch } = useCachedQuery<ReportSummary>({
     key: 'admin:dashboard:summary',
@@ -140,6 +144,12 @@ export function Dashboard() {
       </div>
 
       {/* Metric Cards */}
+      {pendingUploadJobs.length > 0 && (
+        <div className="mb-4 px-4 py-2.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 flex items-center gap-2.5 text-sm font-medium">
+          <span className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin shrink-0" />
+          Syncing {pendingUploadJobs.length} background upload{pendingUploadJobs.length > 1 ? 's' : ''} across modules...
+        </div>
+      )}
       <div className="admin-metrics">
         {MOCK_METRICS.map((m) => (
           <MetricCard
