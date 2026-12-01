@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback } from 'react';
 import { referenceApi, SyncDiff, SyncCommitResult } from '@/src/Endpoints/referenceApi';
+import { removeToastExternal, upsertToastExternal } from './useToast';
 
 export interface ChunkedSyncState {
   isActive: boolean;
@@ -52,6 +53,8 @@ export function useChunkedSync(onSuccess: () => void) {
 
     let processed = 0;
     const finalResult: SyncCommitResult = { created: 0, updated: 0, deleted: 0, errors: [] };
+    const syncToastId = `chunked-sync-${Date.now()}`;
+    upsertToastExternal(syncToastId, `Uploading 0 / ${total} references...`, 'loading');
 
     for (let i = 0; i < total; i += CHUNK_SIZE) {
       if (isCancelledRef.current) break;
@@ -73,8 +76,12 @@ export function useChunkedSync(onSuccess: () => void) {
         finalResult.updated += result.updated;
         finalResult.deleted += result.deleted;
         finalResult.errors.push(...result.errors);
-      } catch (e) {
-        console.error('Chunk sync error:', e);
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : 'Chunk sync request failed';
+        finalResult.errors.push({
+          title: `Rows ${i + 1}-${Math.min(i + CHUNK_SIZE, total)}`,
+          error: msg,
+        });
       }
 
       processed += chunk.length;
@@ -82,6 +89,7 @@ export function useChunkedSync(onSuccess: () => void) {
       if (!isCancelledRef.current) {
         const startRange = i + 1;
         const endRange = Math.min(i + CHUNK_SIZE, total);
+        upsertToastExternal(syncToastId, `Uploading ${processed} / ${total} references...`, 'loading');
         setState(prev => ({
           ...prev,
           processedRecords: processed,
@@ -91,6 +99,7 @@ export function useChunkedSync(onSuccess: () => void) {
     }
 
     if (isCancelledRef.current) {
+      removeToastExternal(syncToastId);
       setState(prev => ({
         ...prev,
         isActive: false,
@@ -98,10 +107,17 @@ export function useChunkedSync(onSuccess: () => void) {
         finalResult
       }));
     } else {
+      upsertToastExternal(
+        syncToastId,
+        finalResult.errors.length > 0
+          ? `Sync finished with ${finalResult.errors.length} error(s)`
+          : `Synced ${total} references successfully`,
+        finalResult.errors.length > 0 ? 'warning' : 'success',
+      );
       setState(prev => ({
         ...prev,
         isActive: false,
-        message: 'Synced complete Successully',
+        message: finalResult.errors.length > 0 ? `Completed with ${finalResult.errors.length} error(s)` : 'Synced complete Successully',
         finalResult
       }));
       onSuccess();

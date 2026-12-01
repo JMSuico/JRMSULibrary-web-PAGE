@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { getImageUrl } from '@/src/Libs/apiClient';
+import { ProgressiveImage } from '@/src/Components/Shared/ProgressiveImage';
 import { Settings as SettingsIcon, Lock, Library, Save, CheckCircle, Layers, Archive, RefreshCw, UserCircle, Camera, Eye, EyeOff } from 'lucide-react';
 import { useOutletContext } from 'react-router';
 import type { AdminOutletContext } from '@/src/Pages/Admin/AdminLayout';
@@ -15,6 +15,8 @@ import {
 } from '@/src/Hooks';
 import { ScrollableSelect } from '@/src/Components/Shared/ScrollableSelect';
 import { ArchivesManager } from './ArchivesManager';
+import { compressUploadImageIfNeeded } from '@/src/Libs/imageUploadCompression';
+import { enqueueUploadJob } from '@/src/Libs/uploadJobManager';
 
 export function Settings() {
   const { user, setUser } = useOutletContext<AdminOutletContext>();
@@ -25,7 +27,7 @@ export function Settings() {
   const [savedStatus, setSavedStatus] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
 
-  const { showToast } = useToast();
+  const { showToast, upsertToast, updateToast, removeToast } = useToast();
 
   const [firstName, setFirstName] = useState(user?.first_name || '');
   const [lastName, setLastName] = useState(user?.last_name || '');
@@ -34,6 +36,19 @@ export function Settings() {
   const [avatarPreview, setAvatarPreview] = useState<string | null>(user?.avatar_url || null);
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const avatarObjectUrlRef = useRef<string | null>(null);
+  const bgObjectUrlRef = useRef<string | null>(null);
+
+  useEffect(() => () => {
+    if (avatarObjectUrlRef.current) {
+      URL.revokeObjectURL(avatarObjectUrlRef.current);
+      avatarObjectUrlRef.current = null;
+    }
+    if (bgObjectUrlRef.current) {
+      URL.revokeObjectURL(bgObjectUrlRef.current);
+      bgObjectUrlRef.current = null;
+    }
+  }, []);
 
   // Sync state if context changes
   useEffect(() => {
@@ -49,8 +64,13 @@ export function Settings() {
   const handleAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (avatarObjectUrlRef.current) {
+      URL.revokeObjectURL(avatarObjectUrlRef.current);
+    }
+    const url = URL.createObjectURL(file);
+    avatarObjectUrlRef.current = url;
     setAvatarFile(file);
-    setAvatarPreview(URL.createObjectURL(file));
+    setAvatarPreview(url);
   };
 
   const handleProfileSubmit = async (e: React.FormEvent) => {
@@ -58,6 +78,8 @@ export function Settings() {
     if (!user) return;
     captureNow();
     setSaving(true);
+    const toastId = `settings-profile-${user.id}-${Date.now()}`;
+    upsertToast(toastId, 'Updating profile...', 'loading');
     try {
       const payload: Record<string, string> = {};
       if (firstName !== user.first_name) payload.first_name = firstName;
@@ -71,10 +93,27 @@ export function Settings() {
       }
 
       if (avatarFile) {
+        const preparedAvatar = await compressUploadImageIfNeeded(avatarFile);
         const formData = new FormData();
-        formData.append('avatar', avatarFile);
-        updatedUser = await userApi.uploadAvatar(user.id, formData);
+        formData.append('avatar', preparedAvatar);
+        removeToast(toastId);
+        await enqueueUploadJob({
+          module: 'settings',
+          endpoint: `/users/${user.id}/upload_avatar/`,
+          method: 'POST',
+          formData,
+          label: 'profile avatar',
+          revalidatePrefixes: ['admin:users', 'admin:dashboard'],
+          onSuccess: (res) => {
+            if (res && typeof res === 'object') {
+              setUser(res as typeof user);
+            }
+            markLocalSave();
+          },
+        });
         setAvatarFile(null);
+      } else {
+        updateToast(toastId, { message: 'Profile updated successfully', type: 'success' });
       }
 
       setUser(updatedUser);
@@ -82,7 +121,6 @@ export function Settings() {
       revalidateCacheByPrefix('admin:users');
       setSavedStatus(true);
       setIsEditing(false);
-      showToast('Profile updated successfully', 'success');
       restoreNow();
       setTimeout(() => setSavedStatus(false), 3000);
     } catch (err: unknown) {
@@ -92,7 +130,7 @@ export function Settings() {
           : typeof err === 'object' && err !== null && 'error' in err
             ? String((err as { error?: unknown }).error ?? 'Failed to update profile')
             : 'Failed to update profile';
-      showToast(message, 'error');
+      updateToast(toastId, { message, type: 'error' });
     } finally {
       setSaving(false);
     }
@@ -187,8 +225,13 @@ export function Settings() {
   const handleBgImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (bgObjectUrlRef.current) {
+      URL.revokeObjectURL(bgObjectUrlRef.current);
+    }
+    const url = URL.createObjectURL(file);
+    bgObjectUrlRef.current = url;
     setBgImageFile(file);
-    setBgImagePreview(URL.createObjectURL(file));
+    setBgImagePreview(url);
   };
 
   const handlePasswordChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -202,13 +245,11 @@ export function Settings() {
     captureNow();
     setSaving(true);
     setSavedStatus(false);
-    showToast('Saving settings...', 'info');
 
     if (activeTab === 'general' || activeTab === 'carousel') {
       try {
-        let payload: FormData | Partial<SiteSettings>;
-
         if (bgImageFile) {
+          const preparedBg = await compressUploadImageIfNeeded(bgImageFile);
           const formDataObj = new FormData();
           (Object.entries(formData) as [keyof SiteSettings, SiteSettings[keyof SiteSettings]][]).forEach(
             ([key, val]) => {
@@ -217,35 +258,56 @@ export function Settings() {
               }
             },
           );
-          formDataObj.append('background_image', bgImageFile);
-          payload = formDataObj;
+          formDataObj.append('background_image', preparedBg);
+          await enqueueUploadJob({
+            module: 'settings',
+            endpoint: '/settings/',
+            method: 'POST',
+            formData: formDataObj,
+            label: 'site settings & background',
+            revalidatePrefixes: ['admin:settings', 'public:settings', 'admin:dashboard'],
+            onSuccess: (res) => {
+              const updated = res as SiteSettings;
+              setFormData(updated);
+              mutateSettings(updated);
+              markLocalSave();
+              if (updated.background_image) {
+                setBgImagePreview(updated.background_image);
+              }
+              if (updated.carousel_style) {
+                localStorage.setItem('jrmsu_carousel_style_cache', updated.carousel_style);
+              }
+            },
+          });
+          setBgImageFile(null);
+          setSavedStatus(true);
+          setIsEditing(false);
+          restoreNow();
+          setTimeout(() => setSavedStatus(false), 3000);
         } else {
+          const toastId = `settings-save-${Date.now()}`;
+          upsertToast(toastId, 'Saving site settings...', 'loading');
           const jsonPayload: Partial<SiteSettings> = { ...formData };
           if (typeof jsonPayload.background_image === 'string') {
             delete jsonPayload.background_image;
           }
-          payload = jsonPayload;
+          const updated = await settingsApi.updateSettings(jsonPayload);
+          setFormData(updated);
+          mutateSettings(updated);
+          markLocalSave();
+          revalidateCacheByPrefix('admin:settings');
+          if (updated.background_image) {
+            setBgImagePreview(updated.background_image);
+          }
+          if (updated.carousel_style) {
+            localStorage.setItem('jrmsu_carousel_style_cache', updated.carousel_style);
+          }
+          setSavedStatus(true);
+          setIsEditing(false);
+          updateToast(toastId, { message: 'Settings saved successfully', type: 'success' });
+          restoreNow();
+          setTimeout(() => setSavedStatus(false), 3000);
         }
-
-        const updated = await settingsApi.updateSettings(payload);
-        setFormData(updated);
-        mutateSettings(updated);
-        markLocalSave();
-        revalidateCacheByPrefix('admin:settings');
-        setBgImageFile(null);
-        if (updated.background_image) {
-          setBgImagePreview(updated.background_image);
-        }
-
-        if (updated.carousel_style) {
-          localStorage.setItem('jrmsu_carousel_style_cache', updated.carousel_style);
-        }
-
-        setSavedStatus(true);
-        setIsEditing(false);
-        showToast('Settings saved successfully', 'success');
-        restoreNow();
-        setTimeout(() => setSavedStatus(false), 3000);
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : 'Failed to save settings';
         showToast(message, 'error');
@@ -256,6 +318,8 @@ export function Settings() {
         setSaving(false);
         return;
       }
+      const pwdToastId = `settings-password-${Date.now()}`;
+      upsertToast(pwdToastId, 'Updating password...', 'loading');
       try {
         await userApi.changePassword({
           old_password: passwords.current,
@@ -265,12 +329,12 @@ export function Settings() {
         markLocalSave();
         setSavedStatus(true);
         setIsEditing(false);
-        showToast('Password updated successfully', 'success');
+        updateToast(pwdToastId, { message: 'Password updated successfully', type: 'success' });
         restoreNow();
         setTimeout(() => setSavedStatus(false), 3000);
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : 'Failed to update password';
-        showToast(message, 'error');
+        updateToast(pwdToastId, { message, type: 'error' });
       }
     }
 
@@ -357,7 +421,7 @@ export function Settings() {
                   <div className="w-16 h-16 rounded-full bg-navy text-white flex items-center justify-center text-2xl font-bold shadow-md overflow-hidden border-2 border-white ring-2 ring-gray-100 relative">
                     <span className="select-none">{firstName?.[0]?.toUpperCase() || 'A'}</span>
                     {avatarPreview && (
-                      <img src={getImageUrl(avatarPreview)} alt="Avatar" className="absolute inset-0 w-full h-full object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+                      <ProgressiveImage src={avatarPreview} alt="Avatar" className="absolute inset-0 w-full h-full object-cover" loading="eager" hideOnError />
                     )}
                   </div>
                   <button
@@ -511,8 +575,8 @@ export function Settings() {
                     <div className="flex items-center gap-6">
                       <div className="w-48 h-28 rounded-lg bg-gray-100 border-2 border-dashed border-gray-300 flex items-center justify-center overflow-hidden">
                         {bgImagePreview ? (
-                          <img
-                            src={!bgImagePreview ? '' : getImageUrl(bgImagePreview)}
+                          <ProgressiveImage
+                            src={bgImagePreview}
                             alt="Background Preview"
                             className="w-full h-full object-cover"
                           />

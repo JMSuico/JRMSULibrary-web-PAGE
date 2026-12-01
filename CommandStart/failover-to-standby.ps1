@@ -23,22 +23,22 @@ if ($confirm -ne "yes") {
 
 Write-Host "`n[1/3] Promoting 'db-standby' from Read-Only Standby to Read-Write Primary..." -ForegroundColor Yellow
 
-# Execute promotion via pg_ctl promote inside db-standby
-$promoteCmd = "docker exec db-standby pg_ctl promote -U jrmsu_admin"
+# Execute promotion via su-exec postgres pg_ctl -D /var/lib/postgresql/data promote inside db-standby
+$promoteCmd = "docker compose exec -T db-standby su-exec postgres pg_ctl -D /var/lib/postgresql/data promote"
 try {
     $result = Invoke-Expression $promoteCmd
     Write-Host $result
 } catch {
-    Write-Host "Attempting promote via docker-compose exec..." -ForegroundColor Yellow
-    docker-compose exec -T db-standby pg_ctl promote -U jrmsu_admin
+    Write-Host "Attempting fallback promote via docker exec..." -ForegroundColor Yellow
+    docker exec jrmsulibrary-web-page-db-standby-1 su-exec postgres pg_ctl -D /var/lib/postgresql/data promote
 }
 
 Write-Host "`n[2/3] Verifying database status..." -ForegroundColor Yellow
-$statusCheck = docker exec db-standby psql -U jrmsu_admin -d jrmsu_library -c "SELECT pg_is_in_recovery();" 2>$null
+$statusCheck = docker compose exec -T db-standby psql -U jrmsu_admin -d jrmsu_library -c "SELECT pg_is_in_recovery();" 2>$null
 if ($statusCheck -match "f") {
     Write-Host "SUCCESS: 'db-standby' is now in READ-WRITE mode (pg_is_in_recovery = FALSE)!" -ForegroundColor Green
 } else {
-    Write-Host "Status: Please check logs via 'docker logs db-standby'." -ForegroundColor Yellow
+    Write-Host "Status: Please check logs via 'docker compose logs db-standby'." -ForegroundColor Yellow
 }
 
 Write-Host "`n[3/3] Failover Complete!" -ForegroundColor Cyan
@@ -47,5 +47,5 @@ Write-Host "Next Steps:"
 Write-Host "1. To route backend traffic to the new primary, set in .env:"
 Write-Host "   DB_HOST=db-standby" -ForegroundColor Green
 Write-Host "2. Restart backend containers:"
-Write-Host "   docker-compose restart backend celery-worker" -ForegroundColor Green
+Write-Host "   docker compose restart backend celery-worker" -ForegroundColor Green
 Write-Host "============================================================" -ForegroundColor Red

@@ -41,35 +41,46 @@ class ResearchReferenceService(IResearchReferenceService):
         return False, serializer.errors
 
     def update_reference(self, reference_id, data, request=None):
+        from django.db import transaction
+        from Features.Helpers.idempotency_helper import IdempotencyHelper
+        from Features.Helpers.malware_scanner_helper import MalwareScannerHelper
+        from Features.Helpers.media_cleanup_helper import delete_stale_media_and_thumbnail
+
         ref = self.repo.get_by_id(reference_id)
         if not ref:
             return False, "Reference not found"
 
-        from Features.Helpers.malware_scanner_helper import MalwareScannerHelper
-        if 'access_file' in data and data['access_file'] and not isinstance(data['access_file'], str):
-            MalwareScannerHelper.verify_document_safety(data['access_file'])
-
-        # Handle file replacement/cleanup
-        file_replaced = False
-        if 'access_file' in data:
-            if data['access_file'] and not isinstance(data['access_file'], str):
-                file_replaced = True
-            if ref.access_file and (data['access_file'] is None or data['access_file'] != ref.access_file):
-                ref.access_file.delete(save=False)
+        new_file = data.get('access_file')
+        if new_file and not isinstance(new_file, str):
+            MalwareScannerHelper.verify_document_safety(new_file)
+            IdempotencyHelper.ensure_unique_upload_name(new_file)
 
         serializer = ResearchReferenceSerializer(ref, data=data, partial=True, context={'request': request})
-        if serializer.is_valid():
+        if not serializer.is_valid():
+            return False, serializer.errors
+
+        old_file_name = ref.access_file.name if getattr(ref, 'access_file', None) else ''
+        file_replaced = 'access_file' in serializer.validated_data and (
+            serializer.validated_data['access_file'] is None
+            or serializer.validated_data['access_file'] != ref.access_file
+        )
+
+        with transaction.atomic():
             updated_ref = self.repo.update(ref, serializer.validated_data)
-            if getattr(updated_ref, 'access_type', None) == 'file' and getattr(updated_ref, 'access_file', None):
-                try:
-                    from Features.signals import trigger_background_file_extraction
-                    trigger_background_file_extraction("ResearchReference", updated_ref.pk)
-                    from django.core.cache import cache
-                    cache.delete("rizal_institution_context")
-                except Exception:
-                    pass
-            return True, ResearchReferenceSerializer(updated_ref, context={'request': request}).data
-        return False, serializer.errors
+            if file_replaced and old_file_name:
+                new_file_name = updated_ref.access_file.name if getattr(updated_ref, 'access_file', None) else ''
+                if new_file_name != old_file_name:
+                    transaction.on_commit(lambda name=old_file_name: delete_stale_media_and_thumbnail(name))
+
+        if getattr(updated_ref, 'access_type', None) == 'file' and getattr(updated_ref, 'access_file', None):
+            try:
+                from Features.signals import trigger_background_file_extraction
+                trigger_background_file_extraction("ResearchReference", updated_ref.pk)
+                from django.core.cache import cache
+                cache.delete("rizal_institution_context")
+            except Exception:
+                pass
+        return True, ResearchReferenceSerializer(updated_ref, context={'request': request}).data
 
     def delete_reference(self, pk, request=None):
         ref = self.repo.get_by_id(pk)

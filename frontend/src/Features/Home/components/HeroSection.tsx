@@ -1,9 +1,9 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useMemo } from 'react';
 import { getImageUrl } from '@/src/Libs/apiClient';
 import { useIntersectionObserver } from '@/src/Hooks/useIntersectionObserver';
-import { publicApi, cmsApi } from '@/src/Endpoints/cmsApi';
+import { publicApi, cmsApi, type ManagedFile } from '@/src/Endpoints/cmsApi';
 import { settingsApi, type SiteSettings } from '@/src/Endpoints/settingsApi';
-import { useCmsUpdated } from '@/src/Hooks/useCmsUpdated';
+import { useCachedQuery } from '@/src/Hooks/useCachedQuery';
 
 interface OpenHoursState {
   openH: number;
@@ -14,16 +14,7 @@ interface OpenHoursState {
   sunOpen: boolean;
 }
 
-interface CachedHeroSettings {
-  opening_hours_mon_fri: string;
-  opening_hours_sat: string;
-  opening_hours_sun: string;
-  ts: number;
-}
-
-const HERO_CACHE_TTL_MS = 5 * 60 * 1000;
 const HERO_EXCELLENCE_KEY = 'cached_hero_excellence';
-const HERO_EXCELLENCE_TS_KEY = 'cached_hero_excellence_ts';
 const HERO_SETTINGS_KEY = 'cached_hero_settings';
 
 const parseOpeningHours = (
@@ -53,31 +44,8 @@ const parseOpeningHours = (
   };
 };
 
-const readCachedHeroSettings = (): CachedHeroSettings | null => {
-  try {
-    const raw = localStorage.getItem(HERO_SETTINGS_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<CachedHeroSettings>;
-    if (
-      typeof parsed.opening_hours_mon_fri === 'string' &&
-      typeof parsed.ts === 'number'
-    ) {
-      return {
-        opening_hours_mon_fri: parsed.opening_hours_mon_fri,
-        opening_hours_sat: parsed.opening_hours_sat ?? '',
-        opening_hours_sun: parsed.opening_hours_sun ?? '',
-        ts: parsed.ts,
-      };
-    }
-  } catch {
-    // ignore corrupted cache
-  }
-  return null;
-};
-
 export const HeroSection: React.FC = () => {
   const [ref, isVisible] = useIntersectionObserver();
-  const [visitorCount, setVisitorCount] = useState<number | null>(null);
   const [timeState, setTimeState] = useState(() => ({
     hh: '--',
     mm: '--',
@@ -87,129 +55,106 @@ export const HeroSection: React.FC = () => {
     isOpen: false,
   }));
 
-  const initialSettings = readCachedHeroSettings();
-  const [openHours, setOpenHours] = useState<OpenHoursState | null>(() =>
-    initialSettings
-      ? parseOpeningHours(
-          initialSettings.opening_hours_mon_fri,
-          initialSettings.opening_hours_sat,
-          initialSettings.opening_hours_sun
-        )
-      : null
+  const { data: settings } = useCachedQuery<SiteSettings>({
+    key: 'public:settings',
+    fetcher: () => settingsApi.getSettings(),
+    staleTimeMs: 15_000,
+    persistStorage: true,
+    listenCmsUpdate: true,
+  });
+
+  const { data: visitorData } = useCachedQuery<{ total_visits: number }>({
+    key: 'public:site-visits:count',
+    fetcher: () => publicApi.getVisitorCount(),
+    staleTimeMs: 15_000,
+    persistStorage: true,
+    listenCmsUpdate: true,
+  });
+
+  const { data: managedFiles } = useCachedQuery<ManagedFile[]>({
+    key: 'public:managed-files',
+    fetcher: () => cmsApi.getAllFiles(),
+    staleTimeMs: 15_000,
+    persistStorage: true,
+    listenCmsUpdate: true,
+  });
+
+  const visitorCount = visitorData?.total_visits ?? null;
+
+  const monFriHours = settings?.opening_hours_mon_fri || '7:00 AM - 7:00 PM';
+  const satHours = settings?.opening_hours_sat || '';
+  const sunHours = settings?.opening_hours_sun || '';
+
+  const openHours = useMemo(
+    () => parseOpeningHours(monFriHours, satHours, sunHours),
+    [monFriHours, satHours, sunHours],
   );
-  const [rawOpenHours, setRawOpenHours] = useState<string>(() =>
-    initialSettings?.opening_hours_mon_fri
-      ? `Working days MONDAY TO FRIDAY | ${initialSettings.opening_hours_mon_fri}`
-      : 'Working days MONDAY TO FRIDAY | 7AM TO 7PM'
+  const rawOpenHours = settings?.opening_hours_mon_fri
+    ? `Working days MONDAY TO FRIDAY | ${settings.opening_hours_mon_fri}`
+    : 'Working days MONDAY TO FRIDAY | 7AM TO 7PM';
+
+  const excellenceFile = useMemo(
+    () => (managedFiles ?? []).find((f) => f.category === 'Excellence' && f.is_active),
+    [managedFiles],
   );
 
-  const [excellenceImage, setExcellenceImage] = useState<string | null>(() => {
+  const [fallbackExcellenceImage] = useState<string | null>(() => {
     try {
       return localStorage.getItem(HERO_EXCELLENCE_KEY) || null;
     } catch {
       return null;
     }
   });
+
+  const excellenceImage = managedFiles !== undefined
+    ? (excellenceFile?.file || null)
+    : fallbackExcellenceImage;
+
   const [isImageLoaded, setIsImageLoaded] = useState<boolean>(false);
   const heroImgRef = useRef<HTMLImageElement | null>(null);
+  const prevExcellenceRef = useRef<string | null>(excellenceImage);
 
-  const loadData = useCallback((forceRefresh = false) => {
-    publicApi.getVisitorCount()
-      .then((data) => setVisitorCount(data.total_visits))
-      .catch(() => setVisitorCount(null));
-
-    const now = Date.now();
-    const cachedSettings = readCachedHeroSettings();
-    const hasFreshSettings =
-      !forceRefresh && cachedSettings !== null && now - cachedSettings.ts < HERO_CACHE_TTL_MS;
-
-    if (!hasFreshSettings) {
-      settingsApi.getSettings()
-        .then((s: SiteSettings) => {
-          const monFri = s?.opening_hours_mon_fri || '7:00 AM - 7:00 PM';
-          const sat = s?.opening_hours_sat || '';
-          const sun = s?.opening_hours_sun || '';
-          setRawOpenHours(`Working days MONDAY TO FRIDAY | ${monFri}`);
-          const parsed = parseOpeningHours(monFri, sat, sun);
-          if (parsed) {
-            setOpenHours(parsed);
-          }
-          try {
-            const payload: CachedHeroSettings = {
-              opening_hours_mon_fri: monFri,
-              opening_hours_sat: sat,
-              opening_hours_sun: sun,
-              ts: Date.now(),
-            };
-            localStorage.setItem(HERO_SETTINGS_KEY, JSON.stringify(payload));
-          } catch {
-            // ignore storage quota errors
-          }
-        })
-        .catch(() => null);
-    }
-
-    let hasFreshExcellence = false;
-    if (!forceRefresh) {
+  useEffect(() => {
+    if (settings) {
       try {
-        const cachedFile = localStorage.getItem(HERO_EXCELLENCE_KEY);
-        const cachedTs = Number(localStorage.getItem(HERO_EXCELLENCE_TS_KEY) || '0');
-        if (cachedFile && cachedTs > 0 && now - cachedTs < HERO_CACHE_TTL_MS) {
-          hasFreshExcellence = true;
-        }
+        localStorage.setItem(
+          HERO_SETTINGS_KEY,
+          JSON.stringify({
+            opening_hours_mon_fri: settings.opening_hours_mon_fri || '7:00 AM - 7:00 PM',
+            opening_hours_sat: settings.opening_hours_sat || '',
+            opening_hours_sun: settings.opening_hours_sun || '',
+            ts: Date.now(),
+          }),
+        );
       } catch {
-        hasFreshExcellence = false;
+        // ignore storage quota errors
       }
     }
+  }, [settings]);
 
-    if (!hasFreshExcellence) {
-      cmsApi.getAllFiles()
-        .then((files) => {
-          const excellenceFile = files.find((f) => f.category === 'Excellence' && f.is_active);
-          if (excellenceFile && excellenceFile.file) {
-            try {
-              localStorage.setItem(HERO_EXCELLENCE_KEY, excellenceFile.file);
-              localStorage.setItem(HERO_EXCELLENCE_TS_KEY, String(Date.now()));
-            } catch {
-              // ignore storage quota errors
-            }
-            setExcellenceImage((prev) => {
-              if (prev !== excellenceFile.file) {
-                setIsImageLoaded(false);
-              }
-              return excellenceFile.file;
-            });
-          } else {
-            try {
-              localStorage.removeItem(HERO_EXCELLENCE_KEY);
-              localStorage.removeItem(HERO_EXCELLENCE_TS_KEY);
-            } catch {
-              // ignore
-            }
-            setExcellenceImage(null);
-            setIsImageLoaded(false);
-          }
-        })
-        .catch(() => null);
+  useEffect(() => {
+    if (managedFiles === undefined) return;
+    try {
+      if (excellenceFile?.file) {
+        localStorage.setItem(HERO_EXCELLENCE_KEY, excellenceFile.file);
+      } else {
+        localStorage.removeItem(HERO_EXCELLENCE_KEY);
+      }
+    } catch {
+      // ignore storage quota errors
     }
-  }, []);
+  }, [managedFiles, excellenceFile]);
 
   useEffect(() => {
-    loadData(false);
-  }, [loadData]);
-
-  useEffect(() => {
+    if (prevExcellenceRef.current !== excellenceImage) {
+      prevExcellenceRef.current = excellenceImage;
+      setIsImageLoaded(false);
+    }
     const img = heroImgRef.current;
     if (img && img.complete && img.naturalWidth > 0) {
       setIsImageLoaded(true);
     }
   }, [excellenceImage]);
-
-  const handleCmsUpdate = useCallback(() => {
-    loadData(true);
-  }, [loadData]);
-
-  useCmsUpdated(handleCmsUpdate);
 
   useEffect(() => {
     const updateClock = () => {

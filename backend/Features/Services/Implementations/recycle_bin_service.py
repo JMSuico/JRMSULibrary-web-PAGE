@@ -33,35 +33,51 @@ class RecycleBinService(IRecycleBinService):
     def get_by_module(self, module: str) -> List[Any]:
         return self._repo.get_by_module(module)
 
+    @staticmethod
+    def _clean_snapshot_media(data: dict) -> dict:
+        cleaned = dict(data)
+        cleaned.pop('id', None)
+        for key, value in list(cleaned.items()):
+            if isinstance(value, str) and '/media/' in value:
+                rel = value.split('/media/')[-1]
+                cleaned[key] = rel.split('?', 1)[0].split('#', 1)[0]
+        return cleaned
+
     def restore_item(self, id: int) -> bool:
-        item = self._repo.get_by_id(id)
-        if not item:
-            return False
+        from django.db import transaction
+        from Features.Data.Models import RecycleBin
 
         try:
-            if item.source_module == 'BOOKS' and self._book_repo:
-                data = dict(item.data_snapshot)
-                if 'batch' in data:
-                    data['batch_id'] = data.pop('batch')
-                elif 'batch_id' in data:
-                    data['batch_id'] = data.pop('batch_id')
-                data.pop('id', None)
-                self._book_repo.create(data)
-
-            elif item.source_module == 'GALLERY' and self._gallery_repo:
-                self._gallery_repo.create(item.data_snapshot)
-                
-            elif item.source_module == 'REPORT' and self._report_repo:
-                data = dict(item.data_snapshot)
-                self._report_repo.create_report_from_snapshot(data)
-
-            else:
-                success = getattr(self._repo, 'restore_entity', lambda x: False)(item)
-                if not success:
+            with transaction.atomic():
+                item = RecycleBin.objects.select_for_update().filter(id=id).first()
+                if not item:
+                    item = self._repo.get_by_id(id)
+                if not item:
                     return False
 
-            self._repo.delete_permanently(id)
-            return True
+                if item.source_module == 'BOOKS' and self._book_repo:
+                    data = self._clean_snapshot_media(item.data_snapshot)
+                    if 'batch' in data:
+                        data['batch_id'] = data.pop('batch')
+                    elif 'batch_id' in data:
+                        data['batch_id'] = data.pop('batch_id')
+                    self._book_repo.create(data)
+
+                elif item.source_module == 'GALLERY' and self._gallery_repo:
+                    gallery_data = self._clean_snapshot_media(item.data_snapshot)
+                    self._gallery_repo.create(gallery_data)
+
+                elif item.source_module == 'REPORT' and self._report_repo:
+                    data = dict(item.data_snapshot)
+                    self._report_repo.create_report_from_snapshot(data)
+
+                else:
+                    success = getattr(self._repo, 'restore_entity', lambda x: False)(item)
+                    if not success:
+                        return False
+
+                self._repo.delete_permanently(id)
+                return True
         except Exception as e:
             print(f"Restore failed: {e}")
             return False

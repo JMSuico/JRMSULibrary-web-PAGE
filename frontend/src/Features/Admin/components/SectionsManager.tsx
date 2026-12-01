@@ -32,6 +32,8 @@ import { UndoDeleteToast } from '@/src/Components/Shared/UndoDeleteToast';
 import { Pagination } from '@/src/Components/Shared/Pagination';
 import { PAGE_SIZE_OPTIONS, findPageForItemIndex } from '@/src/Hooks/usePagination';
 import { processInChunks } from '@/src/Libs/chunkUtils';
+import { compressUploadImageIfNeeded } from '@/src/Libs/imageUploadCompression';
+import { enqueueUploadJob, useUploadJobs } from '@/src/Libs/uploadJobManager';
 
 type ViewMode = 'table' | 'grid';
 
@@ -61,6 +63,17 @@ export function SectionsManager() {
   const [selectedSectionIds, setSelectedSectionIds] = useState<Set<number>>(new Set());
   const [isRemoving, setIsRemoving] = useState(false);
   const { showToast, removeToast } = useToast();
+  const previewObjectUrlRef = useRef<string | null>(null);
+  const activeSectionUploadJobs = useUploadJobs('sections').filter(
+    (j) => j.status === 'queued' || j.status === 'uploading' || j.status === 'retrying',
+  );
+
+  useEffect(() => () => {
+    if (previewObjectUrlRef.current) {
+      URL.revokeObjectURL(previewObjectUrlRef.current);
+      previewObjectUrlRef.current = null;
+    }
+  }, []);
 
   const {
     data: cachedImages,
@@ -193,47 +206,93 @@ export function SectionsManager() {
   const handleSave = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (isSaving) return;
-    captureNow(editingImage?.id ?? null);
+    const targetEditing = editingImage;
+    captureNow(targetEditing?.id ?? null);
     setIsSaving(true);
-    showToast('Saving image...', 'info');
 
-    const fd = new FormData();
     const form = e.currentTarget;
-    fd.append('title', (form.querySelector('[name=title]') as HTMLInputElement).value);
-    fd.append('section_label', (form.querySelector('[name=section_label]') as HTMLInputElement).value);
-    fd.append('is_active', (form.querySelector('[name=is_active_check]') as HTMLInputElement).checked ? 'true' : 'false');
+    const title = (form.querySelector('[name=title]') as HTMLInputElement).value;
+    const sectionLabel = (form.querySelector('[name=section_label]') as HTMLInputElement).value;
+    const isActive = (form.querySelector('[name=is_active_check]') as HTMLInputElement).checked;
+    const fd = new FormData();
+    fd.append('title', title);
+    fd.append('section_label', sectionLabel);
+    fd.append('is_active', isActive ? 'true' : 'false');
+
+    let optimisticPreview: string | null = null;
     if (selectedFile) {
-      fd.append('image', selectedFile);
+      const preparedImage = await compressUploadImageIfNeeded(selectedFile);
+      fd.append('image', preparedImage);
+      optimisticPreview = URL.createObjectURL(preparedImage);
     }
 
-    try {
-      const saved = editingImage
-        ? await galleryApi.updateImage(editingImage.id, fd)
-        : await galleryApi.createImage(fd);
-      markLocalSave();
-      revalidateCacheByPrefix('admin:sections');
-      showToast(`Image ${editingImage ? 'updated' : 'uploaded'} successfully`, 'success');
-      setIsModalOpen(false);
-      if (saved?.id != null) {
-        setLastAnchorId(saved.id);
-        pendingScrollSectionIdRef.current = saved.id;
-      }
-      await refetch();
-      if (saved?.id == null) {
-        scheduleDoubleRafRestore(null);
-      }
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'An error occurred while saving image';
-      showToast(message, 'error');
-    } finally {
-      setIsSaving(false);
+    const tempId = targetEditing ? targetEditing.id : -(Date.now() + Math.floor(Math.random() * 1000));
+    const optimisticItem: GalleryImage = {
+      id: tempId,
+      title,
+      section_label: sectionLabel,
+      is_active: isActive,
+      image: optimisticPreview ?? targetEditing?.image ?? '',
+      created_at: targetEditing?.created_at ?? new Date().toISOString(),
+    };
+
+    if (targetEditing) {
+      mutate(imagesRef.current.map((img) => (img.id === targetEditing.id ? optimisticItem : img)));
+    } else {
+      mutate([optimisticItem, ...imagesRef.current]);
     }
+
+    const endpoint = targetEditing ? `/gallery/${targetEditing.id}/` : '/gallery/';
+    const method = targetEditing ? 'PATCH' : 'POST';
+
+    await enqueueUploadJob({
+      module: 'sections',
+      endpoint,
+      method,
+      formData: fd,
+      label: `section image "${title || 'Untitled'}"`,
+      revalidatePrefixes: ['admin:sections', 'public:gallery', 'admin:dashboard'],
+      onSuccess: (result) => {
+        if (optimisticPreview) URL.revokeObjectURL(optimisticPreview);
+        const saved = result as GalleryImage | null;
+        markLocalSave();
+        if (saved?.id != null) {
+          setLastAnchorId(saved.id);
+          pendingScrollSectionIdRef.current = saved.id;
+          const merged = imagesRef.current.some((img) => img.id === tempId || img.id === saved.id)
+            ? imagesRef.current.map((img) => (img.id === tempId || img.id === saved.id ? saved : img))
+            : [saved, ...imagesRef.current];
+          mutate(merged);
+        }
+        revalidateCacheByPrefix('admin:sections');
+      },
+      onError: () => {
+        if (optimisticPreview) URL.revokeObjectURL(optimisticPreview);
+        if (!targetEditing) {
+          mutate(imagesRef.current.filter((img) => img.id !== tempId));
+        }
+        void refetch();
+      },
+    });
+
+    if (previewObjectUrlRef.current) {
+      URL.revokeObjectURL(previewObjectUrlRef.current);
+      previewObjectUrlRef.current = null;
+    }
+    setSelectedFile(null);
+    setPreviewUrl(null);
+    setIsSaving(false);
+    setIsModalOpen(false);
   };
 
   const openAddModal = () => {
     captureNow(null);
     setEditingImage(null);
     setSelectedFile(null);
+    if (previewObjectUrlRef.current) {
+      URL.revokeObjectURL(previewObjectUrlRef.current);
+      previewObjectUrlRef.current = null;
+    }
     setPreviewUrl(null);
     setIsModalOpen(true);
   };
@@ -243,6 +302,10 @@ export function SectionsManager() {
     setLastAnchorId(img.id);
     setEditingImage(img);
     setSelectedFile(null);
+    if (previewObjectUrlRef.current) {
+      URL.revokeObjectURL(previewObjectUrlRef.current);
+      previewObjectUrlRef.current = null;
+    }
     setPreviewUrl(getImageUrl(img.image));
     setIsModalOpen(true);
   };
@@ -250,8 +313,13 @@ export function SectionsManager() {
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
+      if (previewObjectUrlRef.current) {
+        URL.revokeObjectURL(previewObjectUrlRef.current);
+      }
+      const nextUrl = URL.createObjectURL(file);
+      previewObjectUrlRef.current = nextUrl;
       setSelectedFile(file);
-      setPreviewUrl(URL.createObjectURL(file));
+      setPreviewUrl(nextUrl);
     }
   };
 
@@ -609,7 +677,14 @@ export function SectionsManager() {
               <h2 className="font-bold text-gray-900">
                 {editingImage ? 'Edit Image' : 'Upload New Image'}
               </h2>
-              <button onClick={() => setIsModalOpen(false)} className="text-gray-400 hover:text-gray-600 cursor-pointer transition">
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => {
+                  if (!isSaving) setIsModalOpen(false);
+                }}
+                className="text-gray-400 hover:text-gray-600 cursor-pointer disabled:opacity-40 transition"
+              >
                 <X size={18} />
               </button>
             </div>

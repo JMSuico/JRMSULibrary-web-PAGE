@@ -10,6 +10,9 @@ class BatchRepository(IBatchRepository):
     def get_current_display_batch(self) -> Optional[Any]:
         return AcquisitionBatch.objects.filter(is_display_batch=True).first()
 
+    def clear_display_batch_flags(self) -> None:
+        AcquisitionBatch.objects.select_for_update().filter(is_display_batch=True).update(is_display_batch=False)
+
     def get_all_batches(self) -> List[Any]:
         # Optimize N+1 Query: prefetch 'books' reverse relation so serializers don't hit the DB in loops
         return list(AcquisitionBatch.objects.prefetch_related('books').all())

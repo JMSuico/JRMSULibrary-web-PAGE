@@ -15,6 +15,7 @@ import { bulkApi } from '@/src/Endpoints/bulkApi';
 import { UndoDeleteToast } from '@/src/Components/Shared/UndoDeleteToast';
 import { DragDropFileUpload } from '@/src/Components/Shared/DragDropFileUpload';
 import { ScrollableSelect, type ScrollableSelectOption } from '@/src/Components/Shared/ScrollableSelect';
+import { enqueueUploadJob, useUploadJobs } from '@/src/Libs/uploadJobManager';
 
 export function EResourcesManager() {
   const [expandedFolderIds, setExpandedFolderIds] = usePersistentState<string[]>('admin:eresources:expanded', [], { storage: 'session' });
@@ -36,8 +37,11 @@ export function EResourcesManager() {
   const [isUploadingFile, setIsUploadingFile] = useState(false);
 
   const { undoState, triggerDelete, cancelDelete, executeNow } = useUndoDelete();
-  const { showToast, removeToast } = useToast();
+  const { showToast, upsertToast, updateToast, removeToast } = useToast();
   const [isRemoving, setIsRemoving] = useState(false);
+  const activeEresourceJobs = useUploadJobs('eresources').filter(
+    (j) => j.status === 'queued' || j.status === 'uploading' || j.status === 'retrying',
+  );
 
   const {
     data: cachedDepartments,
@@ -93,13 +97,14 @@ export function EResourcesManager() {
     if (isSavingDept) return;
     captureNow(editingDept ? `dept:${editingDept.id}` : null);
     setIsSavingDept(true);
-    showToast('Saving department...', 'info');
 
     const fd = new FormData(e.currentTarget);
     const payload = {
       name: fd.get('name') as string,
       parent: deptParentId ? parseInt(deptParentId, 10) : null,
     };
+    const toastId = `eresource-dept-${editingDept?.id ?? 'new'}-${Date.now()}`;
+    upsertToast(toastId, `Saving folder "${payload.name}"...`, 'loading');
 
     try {
       const savedDept = editingDept
@@ -111,7 +116,10 @@ export function EResourcesManager() {
       }
       markLocalSave();
       revalidateCacheByPrefix('admin:eresources');
-      showToast(`Department ${editingDept ? 'updated' : 'created'} successfully`, 'success');
+      updateToast(toastId, {
+        message: `Department ${editingDept ? 'updated' : 'created'} successfully`,
+        type: 'success',
+      });
       setIsDeptModalOpen(false);
       await loadData();
       if (savedDept?.id != null) {
@@ -125,7 +133,7 @@ export function EResourcesManager() {
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to save department';
-      showToast(message, 'error');
+      updateToast(toastId, { message, type: 'error' });
     } finally {
       setIsSavingDept(false);
     }
@@ -262,35 +270,42 @@ export function EResourcesManager() {
     if (isUploadingFile) return;
     captureNow(null);
     setIsUploadingFile(true);
-    showToast('Uploading file...', 'info');
 
     const fd = new FormData(e.currentTarget);
+    const displayName = String(fd.get('name') ?? selectedFile.name ?? 'E-Resource File').trim() || selectedFile.name;
     fd.append('department', selectedDeptId.toString());
     fd.append('file', selectedFile);
 
-    try {
-      const savedFile = await eresourceApi.createFile(fd);
-      markLocalSave();
-      revalidateCacheByPrefix('admin:eresources');
-      showToast('File uploaded successfully', 'success');
-      setIsFileModalOpen(false);
-      setSelectedFile(null);
-      await loadData();
-      if (savedFile?.id != null) {
-        const anchorId = `file:${savedFile.id}`;
-        setLastAnchorId(anchorId);
-        requestAnimationFrame(() => {
+    await enqueueUploadJob({
+      module: 'eresources',
+      endpoint: '/eresource-files/',
+      method: 'POST',
+      formData: fd,
+      label: `file "${displayName}"`,
+      revalidatePrefixes: ['admin:eresources', 'admin:dashboard'],
+      onSuccess: async (result) => {
+        const savedFile = result as EResourceFile | null;
+        markLocalSave();
+        revalidateCacheByPrefix('admin:eresources');
+        await loadData();
+        if (savedFile?.id != null) {
+          const anchorId = `file:${savedFile.id}`;
+          setLastAnchorId(anchorId);
           requestAnimationFrame(() => {
-            restoreNow(anchorId);
+            requestAnimationFrame(() => {
+              restoreNow(anchorId);
+            });
           });
-        });
-      }
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to upload file';
-      showToast(message, 'error');
-    } finally {
-      setIsUploadingFile(false);
-    }
+        }
+      },
+      onError: () => {
+        void loadData();
+      },
+    });
+
+    setIsUploadingFile(false);
+    setIsFileModalOpen(false);
+    setSelectedFile(null);
   };
 
   const handleDeleteFile = (id: number) => {
@@ -497,6 +512,12 @@ export function EResourcesManager() {
       <div className="admin-content__header">
         <h1>E-Resources Manager</h1>
         <p>Manage the E-Resources tree view and external databases.</p>
+        {activeEresourceJobs.length > 0 && (
+          <div className="mt-3 px-4 py-2 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 inline-flex items-center gap-2 text-xs font-medium">
+            <span className="w-3.5 h-3.5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+            Uploading {activeEresourceJobs.length} queued e-resource file{activeEresourceJobs.length > 1 ? 's' : ''} in background...
+          </div>
+        )}
       </div>
 
       <div className="flex flex-col lg:flex-row gap-6">
@@ -698,11 +719,11 @@ export function EResourcesManager() {
 
       {/* Dept Modal */}
       {isDeptModalOpen && createPortal(
-        <div className="fixed backdrop-blur-sm inset-0 bg-black/60 flex items-center justify-center z-[10000] p-4 animate-modal-overlay" onClick={() => setIsDeptModalOpen(false)}>
+        <div className="fixed backdrop-blur-sm inset-0 bg-black/60 flex items-center justify-center z-[10000] p-4 animate-modal-overlay" onClick={() => { if (!isSavingDept) setIsDeptModalOpen(false); }}>
           <div className="bg-white rounded-xl shadow-xl w-full max-w-md overflow-hidden flex flex-col animate-modal-card max-h-[90vh]" onClick={(e) => e.stopPropagation()}>
             <div className="p-4 border-b border-gray-100 flex items-center justify-between flex-shrink-0">
               <h2 className="text-lg font-bold text-gray-900">{editingDept ? 'Edit Folder' : 'Add Folder'}</h2>
-              <button onClick={() => setIsDeptModalOpen(false)} className="text-gray-400 hover:text-gray-600 text-2xl leading-none cursor-pointer">×</button>
+              <button type="button" disabled={isSavingDept} onClick={() => { if (!isSavingDept) setIsDeptModalOpen(false); }} className="text-gray-400 hover:text-gray-600 disabled:opacity-40 text-2xl leading-none cursor-pointer">×</button>
             </div>
             <form onSubmit={handleSaveDept} className="p-4 flex flex-col gap-4 overflow-y-auto">
               <div>
@@ -737,11 +758,11 @@ export function EResourcesManager() {
 
       {/* File Modal */}
       {isFileModalOpen && createPortal(
-        <div className="fixed backdrop-blur-sm inset-0 bg-black/60 flex items-center justify-center z-[10000] p-4 animate-modal-overlay" onClick={() => { setIsFileModalOpen(false); setSelectedFile(null); }}>
+        <div className="fixed backdrop-blur-sm inset-0 bg-black/60 flex items-center justify-center z-[10000] p-4 animate-modal-overlay" onClick={() => { if (!isUploadingFile) { setIsFileModalOpen(false); setSelectedFile(null); } }}>
           <div className="bg-white rounded-xl shadow-xl w-full max-w-md overflow-hidden flex flex-col max-h-[90vh] animate-modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="p-4 border-b border-gray-100 flex items-center justify-between flex-shrink-0">
               <h2 className="text-lg font-bold text-gray-900">Upload File to {selectedDept?.name}</h2>
-              <button onClick={() => { setIsFileModalOpen(false); setSelectedFile(null); }} className="text-gray-400 hover:text-gray-600 text-2xl leading-none cursor-pointer">×</button>
+              <button type="button" disabled={isUploadingFile} onClick={() => { if (!isUploadingFile) { setIsFileModalOpen(false); setSelectedFile(null); } }} className="text-gray-400 hover:text-gray-600 disabled:opacity-40 text-2xl leading-none cursor-pointer">×</button>
             </div>
             <form onSubmit={handleUploadFile} className="p-4 flex flex-col gap-4 overflow-y-auto">
               <div>

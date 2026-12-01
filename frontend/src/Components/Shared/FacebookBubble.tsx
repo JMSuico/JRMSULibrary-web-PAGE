@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ExternalLink, Loader2, AlertCircle } from 'lucide-react';
+import { ExternalLink, Loader2 } from 'lucide-react';
 import { useDraggableBubble } from '@/src/Hooks/useDraggableBubble';
 
 interface FacebookBubbleProps {
@@ -13,7 +13,6 @@ const FACEBOOK_EMBED_URL =
 export const FacebookBubble: React.FC<FacebookBubbleProps> = ({ isHidden = false }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [isIframeLoading, setIsIframeLoading] = useState(true);
-  const [isIframeBlocked, setIsIframeBlocked] = useState(false);
 
   const { ref, style, isDragging } = useDraggableBubble({
     storageKey: 'fb_bubble_pos',
@@ -25,15 +24,9 @@ export const FacebookBubble: React.FC<FacebookBubbleProps> = ({ isHidden = false
     if (!isOpen) return;
 
     setIsIframeLoading(true);
-    setIsIframeBlocked(false);
 
     const fallbackTimer = setTimeout(() => {
-      setIsIframeLoading((loading) => {
-        if (loading) {
-          setIsIframeBlocked(true);
-        }
-        return false;
-      });
+      setIsIframeLoading(false);
     }, 4500);
 
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -89,82 +82,43 @@ export const FacebookBubble: React.FC<FacebookBubbleProps> = ({ isHidden = false
               <div className="flex items-center gap-2 min-w-0">
                 <span className="font-bold text-sm sm:text-base truncate">JRMSU Katipunan Library</span>
               </div>
-              <button
-                onClick={() => setIsOpen(false)}
-                className="text-white hover:text-white/70 transition-colors cursor-pointer bg-transparent border-none p-1"
-                aria-label="Close"
-              >
-                <span className="material-symbols-outlined">close</span>
-              </button>
-            </div>
-
-            {/* Direct Page Banner + Always-Available External Button */}
-            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
-              <div className="min-w-0">
-                <p className="text-xs sm:text-sm font-semibold text-navy-dark truncate">
-                  JRMSU Katipunan Campus Library
-                </p>
-                <p className="text-[11px] text-slate-600 truncate">
-                  Official Facebook Updates and Announcements
-                </p>
+              <div className="flex items-center gap-1">
+                <a
+                  href={FACEBOOK_PAGE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-white hover:text-white/75 hover:bg-white/10 transition-colors p-1.5 rounded-lg inline-flex items-center justify-center no-underline"
+                  aria-label="Open Facebook Page in New Tab"
+                  title="Open Facebook Page in New Tab"
+                >
+                  <ExternalLink size={18} />
+                </a>
+                <button
+                  onClick={() => setIsOpen(false)}
+                  className="text-white hover:text-white/75 hover:bg-white/10 transition-colors cursor-pointer bg-transparent border-none p-1.5 rounded-lg inline-flex items-center justify-center"
+                  aria-label="Close"
+                  title="Close"
+                >
+                  <span className="material-symbols-outlined">close</span>
+                </button>
               </div>
-              <a
-                href={FACEBOOK_PAGE_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-facebook text-white text-xs font-semibold hover:opacity-90 transition-opacity no-underline shadow-sm"
-              >
-                <span>Open Facebook Page in New Tab</span>
-                <ExternalLink size={14} />
-              </a>
             </div>
 
-            {/* Responsive iframe wrapper with loading & privacy-block fallback */}
-            <div className="w-full relative overflow-y-auto bg-white" style={{ maxHeight: 'calc(90vh - 118px)' }}>
+            {/* Responsive iframe wrapper */}
+            <div className="w-full relative overflow-y-auto bg-white" style={{ maxHeight: 'calc(90vh - 56px)' }}>
               {isIframeLoading && (
                 <div className="absolute inset-0 z-10 bg-white/95 flex flex-col items-center justify-center gap-2.5 p-6 text-center">
                   <Loader2 size={28} className="animate-spin text-facebook" />
                   <p className="text-sm font-medium text-slate-700">
                     Loading Facebook Page feed...
                   </p>
-                  <p className="text-xs text-slate-500 max-w-xs">
-                    If your browser blocks embedded Facebook content, use the button above to open the page directly.
-                  </p>
-                </div>
-              )}
-
-              {isIframeBlocked && (
-                <div className="m-4 p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex flex-col gap-2">
-                  <div className="flex items-start gap-2">
-                    <AlertCircle size={18} className="shrink-0 mt-0.5 text-amber-700" />
-                    <div className="text-xs leading-relaxed">
-                      <p className="font-semibold mb-1">
-                        Embedded Facebook feed unavailable in this browser session
-                      </p>
-                      <p className="text-amber-800">
-                        Browser privacy settings, third-party cookie restrictions, or an unauthenticated Facebook session may prevent the embedded timeline from displaying.
-                      </p>
-                    </div>
-                  </div>
-                  <a
-                    href={FACEBOOK_PAGE_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="self-start inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-facebook text-white text-xs font-semibold hover:opacity-90 transition-opacity no-underline"
-                  >
-                    <span>Open Facebook Page in New Tab</span>
-                    <ExternalLink size={14} />
-                  </a>
                 </div>
               )}
 
               <iframe
                 src={FACEBOOK_EMBED_URL}
                 onLoad={() => setIsIframeLoading(false)}
-                onError={() => {
-                  setIsIframeLoading(false);
-                  setIsIframeBlocked(true);
-                }}
+                onError={() => setIsIframeLoading(false)}
                 style={{
                   width: '100%',
                   height: '520px',

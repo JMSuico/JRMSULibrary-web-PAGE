@@ -18,6 +18,7 @@ import { Pagination } from '@/src/Components/Shared/Pagination';
 import { usePersistentState, useScrollRestoration, usePagination, useModalSafeCmsSync } from '@/src/Hooks';
 import { PAGE_SIZE_OPTIONS, findPageForItemIndex } from '@/src/Hooks/usePagination';
 import { processInChunks } from '@/src/Libs/chunkUtils';
+import { enqueueUploadJob, useUploadJobs } from '@/src/Libs/uploadJobManager';
 
 type ViewMode = 'table' | 'grid';
 
@@ -68,8 +69,11 @@ export function BooksManager() {
     { validate: isString },
   );
 
-  const { showToast, removeToast } = useToast();
+  const { showToast, upsertToast, updateToast, removeToast } = useToast();
   const { undoState, triggerDelete, cancelDelete, executeNow } = useUndoDelete();
+  const activeBookUploadJobs = useUploadJobs('books').filter(
+    (j) => j.status === 'queued' || j.status === 'uploading' || j.status === 'retrying',
+  );
 
   const {
     data: cachedBatches,
@@ -185,19 +189,23 @@ export function BooksManager() {
   };
 
   const handleCreateBatch = async (data: Partial<AcquisitionBatch>) => {
+    const toastId = `batch-create-${Date.now()}`;
+    upsertToast(toastId, `Creating batch "${data.name || 'New Batch'}"...`, 'loading');
     try {
       await batchApi.createBatch(data);
       markLocalSave();
       setIsCreateBatchOpen(false);
-      showToast('Batch created successfully', 'success');
+      updateToast(toastId, { message: 'Batch created successfully', type: 'success' });
       await refreshAll();
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : 'Failed to create batch';
-      showToast(msg, 'error');
+      updateToast(toastId, { message: msg, type: 'error' });
     }
   };
 
   const handleBatchAction = async (action: 'close' | 'archive' | 'activate' | 'reopen', id: number) => {
+    const toastId = `batch-action-${action}-${id}-${Date.now()}`;
+    upsertToast(toastId, `Updating batch status (${action})...`, 'loading');
     try {
       switch (action) {
         case 'close':
@@ -214,15 +222,17 @@ export function BooksManager() {
           break;
       }
       markLocalSave();
-      showToast(`Batch ${action}d successfully`, 'success');
+      updateToast(toastId, { message: `Batch ${action}d successfully`, type: 'success' });
       await refreshAll();
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : `Failed to ${action} batch`;
-      showToast(msg, 'error');
+      updateToast(toastId, { message: msg, type: 'error' });
     }
   };
 
   const handleEditBatch = async (id: number, data: Partial<AcquisitionBatch>) => {
+    const toastId = `batch-edit-${id}-${Date.now()}`;
+    upsertToast(toastId, `Saving batch "${data.name || id}"...`, 'loading');
     try {
       const updated = await batchApi.updateBatch(id, data);
       markLocalSave();
@@ -232,10 +242,10 @@ export function BooksManager() {
       }
       revalidateCacheByPrefix('admin:batch');
       revalidateCacheByPrefix('admin:dashboard');
-      showToast('Batch updated successfully', 'success');
+      updateToast(toastId, { message: 'Batch updated successfully', type: 'success' });
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : 'Failed to update batch';
-      showToast(msg, 'error');
+      updateToast(toastId, { message: msg, type: 'error' });
     }
   };
 
@@ -339,56 +349,103 @@ export function BooksManager() {
     if (!activeBatch) return;
     const targetEditingBook = editingBook;
     isSavingBookRef.current = true;
-    try {
-      captureNow(targetEditingBook?.id ?? null);
-      let targetBookId: number;
-      let nextBooks: BatchBook[];
-      if (targetEditingBook) {
-        const updatedBook = await batchApi.updateBook(activeBatch.id, targetEditingBook.id, data);
-        targetBookId = updatedBook.id;
-        setLastAnchorId(targetBookId);
-        const latestBatch = currentBatchRef.current ?? activeBatch;
-        nextBooks = (latestBatch.books || []).map((b) =>
-          b.id === targetEditingBook.id ? updatedBook : b,
-        );
-        // Optimistic update: replace the edited book in cached state
-        mutateCurrentBatch({
-          ...latestBatch,
-          books: nextBooks,
-        });
-        showToast('Book updated successfully', 'success');
-      } else {
-        const newBook = await batchApi.addBookToBatch(activeBatch.id, data);
-        targetBookId = newBook.id;
-        setLastAnchorId(targetBookId);
-        const latestBatch = currentBatchRef.current ?? activeBatch;
-        const existingBooks = latestBatch.books || [];
-        const alreadyExists = existingBooks.some((b) => b.id === newBook.id);
-        nextBooks = alreadyExists ? existingBooks : [...existingBooks, newBook];
-        // Optimistic update: append new book to cached state
-        mutateCurrentBatch({
-          ...latestBatch,
-          books: nextBooks,
-          book_count: alreadyExists
-            ? (latestBatch.book_count ?? nextBooks.length)
-            : (latestBatch.book_count || 0) + 1,
-        });
-        showToast('Book added successfully', 'success');
-      }
+    captureNow(targetEditingBook?.id ?? null);
 
-      markLocalSave();
-      revalidateCacheByPrefix('admin:batches');
-      revalidateCacheByPrefix('admin:dashboard');
-      isSavingBookRef.current = false;
-      setIsBookFormOpen(false);
-      setEditingBook(undefined);
-      pendingScrollBookIdRef.current = targetBookId;
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Failed to save book';
-      showToast(message, 'error');
-      await refetchCurrentBatch();
-      isSavingBookRef.current = false;
+    const rawTitle = String(data.get('title') ?? targetEditingBook?.title ?? 'Book').trim() || 'Book';
+    const rawAuthor = String(data.get('author') ?? targetEditingBook?.author ?? '');
+    const rawAccession = String(data.get('accession_number') ?? targetEditingBook?.accession_number ?? '');
+    const rawCategory = String(data.get('category') ?? targetEditingBook?.category ?? '');
+    const rawCover = data.get('cover_image');
+    const previewObjectUrl = rawCover instanceof File ? URL.createObjectURL(rawCover) : null;
+    const optimisticCover = previewObjectUrl ?? targetEditingBook?.cover_image ?? null;
+
+    const batchId = activeBatch.id;
+    const tempBookId = targetEditingBook
+      ? targetEditingBook.id
+      : -(Date.now() + Math.floor(Math.random() * 1000));
+
+    const optimisticBook: BatchBook = {
+      id: tempBookId,
+      title: rawTitle,
+      author: rawAuthor,
+      accession_number: rawAccession,
+      category: rawCategory,
+      cover_image: optimisticCover,
+      date_encoded: targetEditingBook?.date_encoded ?? new Date().toISOString(),
+    };
+
+    const latestBatch = currentBatchRef.current ?? activeBatch;
+    if (targetEditingBook) {
+      mutateCurrentBatch({
+        ...latestBatch,
+        books: (latestBatch.books || []).map((b) =>
+          b.id === targetEditingBook.id ? optimisticBook : b,
+        ),
+      });
+    } else {
+      const existingBooks = latestBatch.books || [];
+      mutateCurrentBatch({
+        ...latestBatch,
+        books: [...existingBooks, optimisticBook],
+        book_count: (latestBatch.book_count || existingBooks.length) + 1,
+      });
     }
+
+    const endpoint = targetEditingBook
+      ? `/batches/${batchId}/books/${targetEditingBook.id}/`
+      : `/batches/${batchId}/books/`;
+    const method = targetEditingBook ? 'PATCH' : 'POST';
+
+    await enqueueUploadJob({
+      module: 'books',
+      endpoint,
+      method,
+      formData: data,
+      label: `book "${rawTitle}"`,
+      revalidatePrefixes: ['admin:batch', 'admin:batches', 'admin:dashboard', 'public:books'],
+      meta: { batchId, tempBookId, isEdit: Boolean(targetEditingBook) },
+      onSuccess: (result) => {
+        if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+        const savedBook = result as BatchBook | null;
+        markLocalSave();
+        const curr = currentBatchRef.current;
+        if (curr && curr.id === batchId && savedBook && typeof savedBook.id === 'number') {
+          setLastAnchorId(savedBook.id);
+          pendingScrollBookIdRef.current = savedBook.id;
+          const prevBooks = curr.books || [];
+          const hasTarget = prevBooks.some((b) => b.id === tempBookId || b.id === savedBook.id);
+          const mergedBooks = hasTarget
+            ? prevBooks.map((b) => (b.id === tempBookId || b.id === savedBook.id ? savedBook : b))
+            : [...prevBooks, savedBook];
+          mutateCurrentBatch({
+            ...curr,
+            books: mergedBooks,
+            book_count: mergedBooks.length,
+          });
+        }
+        revalidateCacheByPrefix('admin:batch');
+        revalidateCacheByPrefix('admin:batches');
+        revalidateCacheByPrefix('admin:dashboard');
+      },
+      onError: () => {
+        if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+        const curr = currentBatchRef.current;
+        if (curr && curr.id === batchId && !targetEditingBook) {
+          const remaining = (curr.books || []).filter((b) => b.id !== tempBookId);
+          mutateCurrentBatch({
+            ...curr,
+            books: remaining,
+            book_count: remaining.length,
+          });
+        }
+        void refetchCurrentBatch();
+      },
+    });
+
+    // Unlock and close modal immediately so user can upload/edit multiple books rapidly without blocking
+    isSavingBookRef.current = false;
+    setIsBookFormOpen(false);
+    setEditingBook(undefined);
   };
 
   const handleDeleteBook = (bookId: number) => {
@@ -710,6 +767,19 @@ export function BooksManager() {
       {/* Current Selected Batch Books Section */}
       {currentBatch && (
         <div className="admin-table-wrapper" style={{ marginTop: 32 }}>
+          {activeBookUploadJobs.length > 0 && (
+            <div className="mx-4 mt-4 px-4 py-2.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 flex items-center justify-between gap-3 text-sm">
+              <div className="flex items-center gap-2.5">
+                <span className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin shrink-0" />
+                <span className="font-medium">
+                  Uploading {activeBookUploadJobs.length} queued book{activeBookUploadJobs.length > 1 ? 's' : ''} in background — safe to continue adding/editing or refresh.
+                </span>
+              </div>
+              <span className="text-xs font-semibold text-blue-700 shrink-0">
+                {activeBookUploadJobs.filter((j) => j.status === 'uploading').length} active
+              </span>
+            </div>
+          )}
           <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--color-surface-container-highest)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <div>
               <h3 style={{ margin: 0, fontSize: '1.125rem' }}>Books in: {currentBatch.name}</h3>

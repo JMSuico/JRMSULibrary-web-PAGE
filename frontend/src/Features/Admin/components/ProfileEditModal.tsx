@@ -6,6 +6,8 @@ import { createPortal } from 'react-dom';
 import { X, Camera, Save, Loader2, Eye, EyeOff, User as UserIcon } from 'lucide-react';
 import { userApi, User } from '@/src/Endpoints/userApi';
 import { getImageUrl } from '@/src/Libs/apiClient';
+import { compressUploadImageIfNeeded } from '@/src/Libs/imageUploadCompression';
+import { removeToastExternal, upsertToastExternal } from '@/src/Hooks/useToast';
 
 interface ProfileEditModalProps {
   isOpen: boolean;
@@ -29,6 +31,14 @@ export function ProfileEditModal({ isOpen, user, onClose, onSave }: ProfileEditM
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
+  const avatarObjectUrlRef = useRef<string | null>(null);
+
+  useEffect(() => () => {
+    if (avatarObjectUrlRef.current) {
+      URL.revokeObjectURL(avatarObjectUrlRef.current);
+      avatarObjectUrlRef.current = null;
+    }
+  }, []);
 
   // Sync fields if user prop changes
   useEffect(() => {
@@ -58,8 +68,13 @@ export function ProfileEditModal({ isOpen, user, onClose, onSave }: ProfileEditM
   const handleAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (avatarObjectUrlRef.current) {
+      URL.revokeObjectURL(avatarObjectUrlRef.current);
+    }
+    const url = URL.createObjectURL(file);
+    avatarObjectUrlRef.current = url;
     setAvatarFile(file);
-    setAvatarPreview(URL.createObjectURL(file));
+    setAvatarPreview(url);
   };
 
   const handleSave = async () => {
@@ -67,6 +82,8 @@ export function ProfileEditModal({ isOpen, user, onClose, onSave }: ProfileEditM
     setError(null);
     setSuccessMsg(null);
     setSaving(true);
+    const toastId = `profile-edit-${user.id}-${Date.now()}`;
+    upsertToastExternal(toastId, 'Updating profile...', 'loading');
 
     try {
       // 1. Update profile fields
@@ -81,19 +98,29 @@ export function ProfileEditModal({ isOpen, user, onClose, onSave }: ProfileEditM
         updatedUser = await userApi.updateProfile(profilePayload);
       }
 
-      // 2. Upload avatar if changed
+      // 2. Upload avatar if changed (compressed WebP + safe replacement)
       if (avatarFile) {
+        const preparedAvatar = await compressUploadImageIfNeeded(avatarFile);
         const formData = new FormData();
-        formData.append('avatar', avatarFile);
+        formData.append('avatar', preparedAvatar);
         updatedUser = await userApi.uploadAvatar(user.id, formData);
         setAvatarFile(null);
       }
 
+      upsertToastExternal(toastId, 'Profile updated successfully', 'success');
       setSuccessMsg('Profile updated successfully');
       onSave(updatedUser);
       setTimeout(() => setSuccessMsg(null), 2500);
-    } catch (err: any) {
-      setError(err.message || err.error || 'Failed to update profile');
+    } catch (err: unknown) {
+      removeToastExternal(toastId);
+      const message =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' && err !== null && 'error' in err
+            ? String((err as { error?: unknown }).error ?? 'Failed to update profile')
+            : 'Failed to update profile';
+      upsertToastExternal(toastId, message, 'error');
+      setError(message);
     } finally {
       setSaving(false);
     }

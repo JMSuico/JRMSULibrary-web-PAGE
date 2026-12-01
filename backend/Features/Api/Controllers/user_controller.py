@@ -235,25 +235,55 @@ class UserViewSet(viewsets.ViewSet):
         )
 
     def create(self, request):
-        ser = UserCreateUpdateSerializer(data=request.data)
-        if ser.is_valid():
-            item = self.service.create(ser.validated_data)
-            return Response(self._serialize(item, request), status=201)
-        return Response(ser.errors, status=400)
+        from Features.Helpers.idempotency_helper import IdempotencyHelper
+        from Features.Helpers.image_optimizer_helper import ImageOptimizerHelper
+
+        def _run():
+            mutable_data = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
+            avatar_file = request.FILES.get('avatar')
+            if avatar_file:
+                MalwareScannerHelper.verify_image_safety(avatar_file)
+                mutable_data['avatar'] = ImageOptimizerHelper.optimize_uploaded_image(avatar_file)
+            ser = UserCreateUpdateSerializer(data=mutable_data)
+            if ser.is_valid():
+                item = self.service.create(ser.validated_data)
+                return self._serialize(item, request), 201
+            return ser.errors, 400
+
+        return IdempotencyHelper.execute(request, "users.create", _run)
 
     def update(self, request, pk=None):
+        from django.db import transaction
+        from Features.Helpers.idempotency_helper import IdempotencyHelper
+        from Features.Helpers.image_optimizer_helper import ImageOptimizerHelper
+        from Features.Helpers.media_cleanup_helper import delete_stale_media_and_thumbnail
+
         item = self.service.get_by_id(pk)
         if not item:
             return Response(status=404)
-            
+
         if getattr(item, 'is_terminal_created', False) and not getattr(request.user, 'is_terminal_created', False):
             return Response({"error": "Terminal-created admins cannot be modified by UI-created admins."}, status=403)
 
-        ser = UserCreateUpdateSerializer(item, data=request.data, partial=True)
-        if ser.is_valid():
-            updated = ser.save()
-            return Response(self._serialize(updated, request))
-        return Response(ser.errors, status=400)
+        def _run():
+            mutable_data = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
+            avatar_file = request.FILES.get('avatar')
+            old_avatar = item.avatar.name if getattr(item, 'avatar', None) else ''
+            if avatar_file:
+                MalwareScannerHelper.verify_image_safety(avatar_file)
+                mutable_data['avatar'] = ImageOptimizerHelper.optimize_uploaded_image(avatar_file)
+            ser = UserCreateUpdateSerializer(item, data=mutable_data, partial=True)
+            if ser.is_valid():
+                with transaction.atomic():
+                    updated = ser.save()
+                    if avatar_file and old_avatar:
+                        new_avatar = updated.avatar.name if getattr(updated, 'avatar', None) else ''
+                        if new_avatar != old_avatar:
+                            transaction.on_commit(lambda name=old_avatar: delete_stale_media_and_thumbnail(name))
+                return self._serialize(updated, request), 200
+            return ser.errors, 400
+
+        return IdempotencyHelper.execute(request, f"users.update.{pk}", _run)
 
     def partial_update(self, request, pk=None):
         return self.update(request, pk)
@@ -271,35 +301,45 @@ class UserViewSet(viewsets.ViewSet):
     @action(detail=True, methods=["post"], parser_classes=[parsers.MultiPartParser, parsers.FormParser])
     def upload_avatar(self, request, pk=None):
         """Dedicated endpoint to update only the avatar of a user."""
+        from django.db import transaction
+        from Features.Helpers.idempotency_helper import IdempotencyHelper
+        from Features.Helpers.image_optimizer_helper import ImageOptimizerHelper
+        from Features.Helpers.media_cleanup_helper import delete_stale_media_and_thumbnail
+
         if not request.user.is_superuser and str(pk) != str(request.user.id):
             return Response({"error": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
 
         item = self.service.get_by_id(pk)
         if not item:
             return Response(status=404)
-            
+
         if getattr(item, 'is_terminal_created', False) and not getattr(request.user, 'is_terminal_created', False):
             return Response({"error": "Terminal-created admins cannot be modified by UI-created admins."}, status=403)
-        avatar_file = request.FILES.get("avatar")
-        if not avatar_file:
-            return Response({"error": "No avatar file provided"}, status=400)
-        
-        # Validate file strictly using Magic Bytes whitelist
-        try:
-            MalwareScannerHelper.verify_image_safety(avatar_file)
-        except ValidationError as e:
-            return Response({"error": str(e)}, status=400)
 
-        # Rename file to UUID to avoid browser caching issues when updating
-        ext = os.path.splitext(avatar_file.name)[1].lstrip('.').lower() or 'png'
-        avatar_file.name = f"{uuid.uuid4().hex}.{ext}"
+        def _run():
+            avatar_file = request.FILES.get("avatar")
+            if not avatar_file:
+                return {"error": "No avatar file provided"}, 400
 
-        # Delete old avatar file if it exists
-        if item.avatar:
-            item.avatar.delete(save=False)
-        item.avatar = avatar_file
-        item.save()
-        return Response(self._serialize(item, request))
+            try:
+                MalwareScannerHelper.verify_image_safety(avatar_file)
+                optimized_avatar = ImageOptimizerHelper.optimize_uploaded_image(avatar_file)
+            except ValidationError as e:
+                return {"error": str(e)}, 400
+
+            optimized_avatar.name = f"{uuid.uuid4().hex}.webp"
+            old_avatar = item.avatar.name if getattr(item, 'avatar', None) else ''
+
+            with transaction.atomic():
+                item.avatar = optimized_avatar
+                item.save()
+                if old_avatar:
+                    new_avatar = item.avatar.name if getattr(item, 'avatar', None) else ''
+                    if new_avatar != old_avatar:
+                        transaction.on_commit(lambda name=old_avatar: delete_stale_media_and_thumbnail(name))
+            return self._serialize(item, request), 200
+
+        return IdempotencyHelper.execute(request, f"users.upload_avatar.{pk}", _run)
 
     @action(detail=False, methods=["post"])
     def change_password(self, request):

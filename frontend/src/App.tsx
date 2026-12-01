@@ -62,11 +62,30 @@ const SettingsPage = lazy(ADMIN_ROUTE_IMPORTERS['/admin/settings']);
 const RecycleBinPage = lazy(ADMIN_ROUTE_IMPORTERS['/admin/recycle-bin']);
 const LoginPage = lazy(ADMIN_LOGIN_IMPORTER);
 
+const SPLASH_SHOWN_KEY = 'jrmsu_initial_splash_done';
+
+const hasSeenSplashInSession = (): boolean => {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage?.getItem(SPLASH_SHOWN_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+
 function PublicLayout() {
   const location = useLocation();
-  const [isLoaderDone, setIsLoaderDone] = useState(false);
+  const [isLoaderDone, setIsLoaderDone] = useState<boolean>(() => hasSeenSplashInSession());
   // Tracks whether the Privacy Modal is currently visible, so bubbles can stay hidden.
   const [isModalVisible, setIsModalVisible] = useState(false);
+
+  const handleLoaderComplete = () => {
+    try {
+      window.sessionStorage?.setItem(SPLASH_SHOWN_KEY, '1');
+    } catch {
+      // Ignore restricted storage mode errors
+    }
+    setIsLoaderDone(true);
+  };
 
   const { data: settings } = useCachedQuery<SiteSettings>({
     key: 'public:settings',
@@ -134,7 +153,7 @@ function PublicLayout() {
       className="flex flex-col min-h-screen transition-all duration-700 ease-in-out bg-transparent relative"
     >
       {!isLoaderDone && (
-        <InitialLoader onComplete={() => setIsLoaderDone(true)} />
+        <InitialLoader onComplete={handleLoaderComplete} />
       )}
       <TopNavBar />
       <PrivacyConsentModal

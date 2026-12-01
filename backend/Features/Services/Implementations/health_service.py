@@ -20,13 +20,25 @@ class HealthService(IHealthService):
         self._repo = repo or HealthRepository()
 
     def get_readiness_status(self) -> Dict[str, str]:
+        import os
+
         try:
             db_ok = self._repo.check_database_connection()
         except (DatabaseError, OSError, RuntimeError) as exc:
             logger.error("Healthcheck database connectivity failure: %s", exc)
             db_ok = False
 
+        cache_status = "ok"
+        if os.environ.get("USE_REDIS", "False").lower() == "true":
+            try:
+                from django.core.cache import cache
+                cache.get("jrmsu:healthcheck_probe")
+            except Exception as exc:
+                logger.warning("Healthcheck cache probe failed: %s", exc)
+                cache_status = "degraded"
+
         return {
             "status": "healthy" if db_ok else "unhealthy",
             "database": "ok" if db_ok else "error",
+            "cache": cache_status,
         }

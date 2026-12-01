@@ -69,7 +69,7 @@ export function Reports() {
   const [isRemoving, setIsRemoving] = useState(false);
 
   const debouncedSearch = useDebounce(searchQuery, 400);
-  const { showToast, removeToast } = useToast();
+  const { showToast, upsertToast, updateToast, removeToast } = useToast();
 
   const {
     data: historyData,
@@ -112,6 +112,8 @@ export function Reports() {
   const handleArchive = async (id: number) => {
     captureNow();
     setLastAnchorId(String(id));
+    const toastId = `report-archive-${id}-${Date.now()}`;
+    upsertToast(toastId, 'Archiving report...', 'loading');
     try {
       await reportApi.archiveReport(id);
       mutateHistory({
@@ -120,11 +122,11 @@ export function Reports() {
       });
       markLocalSave();
       revalidateCacheByPrefix('admin:reports');
-      showToast('Report archived successfully', 'success');
+      updateToast(toastId, { message: 'Report archived successfully', type: 'success' });
       restoreNow();
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to archive report';
-      showToast(message, 'error');
+      updateToast(toastId, { message, type: 'error' });
     }
   };
 
@@ -218,11 +220,13 @@ export function Reports() {
 
   const handleGenerate = async () => {
     setIsGenerating(true);
+    const toastId = `report-generate-${Date.now()}`;
+    upsertToast(toastId, 'Generating report...', 'loading');
     try {
       const res = await reportApi.generate(reportType, dateRange);
       setReportData(res.data);
       setActiveReportInfo({ title: `Report - ${dateRange.replace('-', ' ').toUpperCase()}`, period: dateRange, type: reportType });
-      showToast('Report generated successfully', 'success');
+      updateToast(toastId, { message: 'Report generated successfully', type: 'success' });
       markLocalSave();
       revalidateCacheByPrefix('admin:reports');
       setPage(1);
@@ -232,7 +236,7 @@ export function Reports() {
       }, 100);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to generate report';
-      showToast(message, 'error');
+      updateToast(toastId, { message, type: 'error' });
     } finally {
       setIsGenerating(false);
     }

@@ -43,13 +43,8 @@ class SiteVisitViewSet(viewsets.ViewSet):
         if visitor_id:
             raw_string = f"visitor-{visitor_id}"
         else:
-            # Fallback to IP + UserAgent
-            x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
-            if x_forwarded_for:
-                ip = x_forwarded_for.split(',')[0]
-            else:
-                ip = request.META.get('REMOTE_ADDR', '')
-                
+            from core.middleware import get_client_ip
+            ip = get_client_ip(request)
             user_agent = request.META.get('HTTP_USER_AGENT', '')
             raw_string = f"{ip}-{user_agent}"
             

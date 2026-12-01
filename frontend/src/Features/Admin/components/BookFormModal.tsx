@@ -260,8 +260,11 @@ export function BookFormModal({
               </h2>
               <button
                 type="button"
-                onClick={onClose}
-                className="text-gray-400 hover:text-gray-600 cursor-pointer"
+                onClick={() => {
+                  if (!isSaving) onClose();
+                }}
+                disabled={isSaving}
+                className="text-gray-400 hover:text-gray-600 cursor-pointer disabled:opacity-40"
                 aria-label="Close modal"
               >
                 <X size={20} />
@@ -442,8 +445,11 @@ export function BookFormModal({
               <div className="flex justify-end gap-3 mt-4">
                 <button
                   type="button"
-                  onClick={onClose}
-                  className="px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 border border-gray-200 rounded-lg transition-colors cursor-pointer"
+                  onClick={() => {
+                    if (!isSaving) onClose();
+                  }}
+                  disabled={isSaving}
+                  className="px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 border border-gray-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>

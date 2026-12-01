@@ -22,6 +22,9 @@ import { processInChunks } from '@/src/Libs/chunkUtils';
 import { ResearchReferencesManager } from './ResearchReferencesManager';
 import { PersonnelManager } from './PersonnelManager';
 import { getImageUrl } from '@/src/Libs/apiClient';
+import { ProgressiveImage } from '@/src/Components/Shared/ProgressiveImage';
+import { compressUploadImageIfNeeded } from '@/src/Libs/imageUploadCompression';
+import { enqueueUploadJob } from '@/src/Libs/uploadJobManager';
 
 interface ContentBundle {
   contents: PageContent[];
@@ -33,7 +36,7 @@ type ContentTab = 'content' | 'links' | 'files' | 'org_structure' | 'personnel' 
 
 export function ContentManager() {
   const [activeTab, setActiveTab] = usePersistentState<ContentTab>('admin:content:activeTab', 'content', { storage: 'session' });
-  const { showToast, removeToast } = useToast();
+  const { showToast, upsertToast, updateToast, removeToast } = useToast();
   const [isRemoving, setIsRemoving] = useState(false);
 
   // Tab Dragging State
@@ -84,9 +87,22 @@ export function ContentManager() {
   // File State
   const [isFileModalOpen, setIsFileModalOpen] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFilePreviewUrl, setSelectedFilePreviewUrl] = useState<string | null>(null);
   const [fileUploadCategory, setFileUploadCategory] = useState<'Manual' | 'OrgStructure' | 'Excellence'>('Manual');
   const [isUploadingFile, setIsUploadingFile] = useState(false);
   const [viewingManualFile, setViewingManualFile] = useState<ManagedFile | null>(null);
+
+  useEffect(() => {
+    if (!selectedFile || !selectedFile.type.startsWith('image/')) {
+      setSelectedFilePreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(selectedFile);
+    setSelectedFilePreviewUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [selectedFile]);
 
   const { undoState, triggerDelete, cancelDelete, executeNow } = useUndoDelete();
 
@@ -199,13 +215,18 @@ export function ContentManager() {
     const anchorId = `section:${slug}`;
     captureNow(anchorId);
     setIsSavingContent(true);
-    showToast('Saving content...', 'info');
+    const toastId = `cms-content-${slug}-${Date.now()}`;
+    upsertToast(toastId, `Saving section "${slug}"...`, 'loading');
     try {
-      await cmsApi.updateContent(slug, { content });
+      const updated = await cmsApi.updateContent(slug, { content });
       markLocalSave();
+      mutate({
+        ...bundleRef.current,
+        contents: bundleRef.current.contents.map((c) => (c.slug === slug ? updated : c)),
+      });
       revalidateCacheByPrefix('admin:content');
       setEditingContentId(null);
-      showToast('Content saved successfully', 'success');
+      updateToast(toastId, { message: 'Content saved successfully', type: 'success' });
       await refetch();
       setLastAnchorId(anchorId);
       requestAnimationFrame(() => {
@@ -215,7 +236,7 @@ export function ContentManager() {
       });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to save content';
-      showToast(message, 'error');
+      updateToast(toastId, { message, type: 'error' });
     } finally {
       setIsSavingContent(false);
     }
@@ -236,14 +257,18 @@ export function ContentManager() {
     if (isSavingLink) return;
     captureNow(editingLink ? `link:${editingLink.id}` : null);
     setIsSavingLink(true);
-    showToast('Saving link...', 'info');
+    const toastId = `cms-link-${editingLink?.id ?? 'new'}-${Date.now()}`;
+    upsertToast(toastId, `Saving link "${payload.name}"...`, 'loading');
     try {
       const savedLink = editingLink
         ? await cmsApi.updateLink(editingLink.id, payload)
         : await cmsApi.createLink(payload);
       markLocalSave();
       revalidateCacheByPrefix('admin:content');
-      showToast(`Link ${editingLink ? 'updated' : 'created'} successfully`, 'success');
+      updateToast(toastId, {
+        message: `Link ${editingLink ? 'updated' : 'created'} successfully`,
+        type: 'success',
+      });
       if (savedLink?.id != null) {
         pendingLinkScrollIdRef.current = savedLink.id;
       }
@@ -251,7 +276,7 @@ export function ContentManager() {
       await refetch();
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to save link';
-      showToast(message, 'error');
+      updateToast(toastId, { message, type: 'error' });
     } finally {
       setIsSavingLink(false);
     }
@@ -399,17 +424,23 @@ export function ContentManager() {
     const [draggedItem] = newLinks.splice(draggedIdx, 1);
     newLinks.splice(targetIdx, 0, draggedItem);
 
-    // Update orders sequentially
     const updatedLinks = newLinks.map((l, idx) => ({ ...l, order: idx + 1 }));
     mutate({ ...bundleRef.current, links: updatedLinks });
 
+    const toastId = `cms-link-order-${Date.now()}`;
+    upsertToast(toastId, 'Updating link sequence...', 'loading');
     try {
-      await Promise.all(updatedLinks.map((l) => cmsApi.updateLink(l.id, { order: l.order })));
+      await processInChunks(
+        updatedLinks,
+        4,
+        (l) => cmsApi.updateLink(l.id, { order: l.order }),
+        () => {},
+      );
       markLocalSave();
       revalidateCacheByPrefix('admin:content');
-      showToast('Sequence updated successfully', 'success');
+      updateToast(toastId, { message: 'Sequence updated successfully', type: 'success' });
     } catch {
-      showToast('Failed to update sequence', 'error');
+      updateToast(toastId, { message: 'Failed to update sequence', type: 'error' });
       await refetch();
     }
     setDraggedLinkId(null);
@@ -425,33 +456,46 @@ export function ContentManager() {
     if (isUploadingFile) return;
     captureNow(null);
     setIsUploadingFile(true);
-    showToast('Uploading file...', 'info');
 
     const fd = new FormData(e.currentTarget);
-    fd.append('file', selectedFile);
-    try {
-      const savedFile = await cmsApi.createFile(fd);
-      markLocalSave();
-      revalidateCacheByPrefix('admin:content');
-      showToast('File uploaded successfully', 'success');
-      setIsFileModalOpen(false);
-      setSelectedFile(null);
-      await refetch();
-      if (savedFile?.id != null) {
-        const anchorId = `file:${savedFile.id}`;
-        setLastAnchorId(anchorId);
-        requestAnimationFrame(() => {
+    const fileLabel = String(fd.get('name') ?? selectedFile.name ?? 'CMS File').trim() || selectedFile.name;
+    const isRasterImage =
+      selectedFile.type.startsWith('image/') && !selectedFile.name.toLowerCase().endsWith('.svg');
+    const preparedFile = isRasterImage
+      ? await compressUploadImageIfNeeded(selectedFile)
+      : selectedFile;
+    fd.append('file', preparedFile);
+
+    await enqueueUploadJob({
+      module: 'content',
+      endpoint: '/managed-files/',
+      method: 'POST',
+      formData: fd,
+      label: `file "${fileLabel}"`,
+      revalidatePrefixes: ['admin:content', 'public:content', 'admin:dashboard'],
+      onSuccess: async (result) => {
+        const savedFile = result as ManagedFile | null;
+        markLocalSave();
+        revalidateCacheByPrefix('admin:content');
+        await refetch();
+        if (savedFile?.id != null) {
+          const anchorId = `file:${savedFile.id}`;
+          setLastAnchorId(anchorId);
           requestAnimationFrame(() => {
-            restoreNow(anchorId);
+            requestAnimationFrame(() => {
+              restoreNow(anchorId);
+            });
           });
-        });
-      }
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to upload file';
-      showToast(message, 'error');
-    } finally {
-      setIsUploadingFile(false);
-    }
+        }
+      },
+      onError: () => {
+        void refetch();
+      },
+    });
+
+    setIsUploadingFile(false);
+    setIsFileModalOpen(false);
+    setSelectedFile(null);
   };
 
   const handleDeleteFile = (id: number) => {
@@ -960,7 +1004,7 @@ export function ContentManager() {
                           >
                             <td style={{ fontWeight: 500 }}>{file.name}</td>
                             <td>
-                              <img src={getImageUrl(file.file)} alt={file.name} className="h-16 w-auto object-contain rounded border border-gray-200" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+                              <ProgressiveImage src={file.file} alt={file.name} className="h-16 w-auto object-contain rounded border border-gray-200" hideOnError />
                             </td>
                             <td>
                               <span className={`admin-badge ${file.is_active ? 'admin-badge--success' : 'admin-badge--error'}`}>
@@ -1021,7 +1065,7 @@ export function ContentManager() {
                         >
                           <td style={{ fontWeight: 500 }}>{file.name}</td>
                           <td>
-                            <img src={getImageUrl(file.file)} alt={file.name} className="h-16 w-auto object-contain rounded border border-gray-200" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+                            <ProgressiveImage src={file.file} alt={file.name} className="h-16 w-auto object-contain rounded border border-gray-200" hideOnError />
                           </td>
                           <td>
                             <span className={`admin-badge ${file.is_active ? 'admin-badge--success' : 'admin-badge--error'}`}>
@@ -1057,7 +1101,12 @@ export function ContentManager() {
           <div className="bg-white rounded-xl shadow-xl w-full max-w-md overflow-hidden flex flex-col max-h-[90vh] animate-modal-card">
             <div className="p-4 border-b border-gray-100 flex items-center justify-between">
               <h2 className="text-lg font-bold text-gray-900">{editingLink ? 'Edit Link' : 'Add Link'}</h2>
-              <button onClick={() => setIsLinkModalOpen(false)} className="text-gray-400 hover:text-gray-600">×</button>
+              <button
+                type="button"
+                disabled={isSavingLink}
+                onClick={() => { if (!isSavingLink) setIsLinkModalOpen(false); }}
+                className="text-gray-400 hover:text-gray-600 disabled:opacity-40 cursor-pointer"
+              >×</button>
             </div>
             <form onSubmit={handleSaveLink} className="p-4 flex flex-col gap-4 overflow-y-auto">
               <div>
@@ -1138,7 +1187,12 @@ export function ContentManager() {
           <div className="bg-white rounded-xl shadow-xl w-full max-w-md overflow-hidden flex flex-col animate-modal-card">
             <div className="p-4 border-b border-gray-100 flex items-center justify-between">
               <h2 className="text-lg font-bold text-gray-900">Upload File</h2>
-              <button onClick={() => { setIsFileModalOpen(false); setSelectedFile(null); }} className="text-gray-400 hover:text-gray-600">×</button>
+              <button
+                type="button"
+                disabled={isUploadingFile}
+                onClick={() => { if (!isUploadingFile) { setIsFileModalOpen(false); setSelectedFile(null); } }}
+                className="text-gray-400 hover:text-gray-600 disabled:opacity-40 cursor-pointer"
+              >×</button>
             </div>
             <form onSubmit={handleUploadFile} className="p-4 flex flex-col gap-4">
               <div>
@@ -1164,8 +1218,8 @@ export function ContentManager() {
                 />
                 {selectedFile && (
                   <div className="mt-3 flex flex-col items-center">
-                    {selectedFile.type.startsWith('image/') ? (
-                      <img src={URL.createObjectURL(selectedFile)} alt="Preview" className="h-32 w-auto object-contain rounded border border-gray-200 shadow-sm animate-modal-card" />
+                    {selectedFilePreviewUrl ? (
+                      <img src={selectedFilePreviewUrl} alt="Preview" className="h-32 w-auto object-contain rounded border border-gray-200 shadow-sm animate-modal-card" />
                     ) : (
                       <p className="text-sm font-medium text-green-600">Selected: {selectedFile.name}</p>
                     )}
@@ -1177,7 +1231,12 @@ export function ContentManager() {
                 <span className="text-sm font-medium text-gray-700">File is Active</span>
               </label>
               <div className="flex justify-end gap-2 mt-4 pt-4 border-t border-gray-100">
-                <button type="button" onClick={() => { setIsFileModalOpen(false); setSelectedFile(null); }} className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-200 rounded-lg">Cancel</button>
+                <button
+                  type="button"
+                  disabled={isUploadingFile}
+                  onClick={() => { if (!isUploadingFile) { setIsFileModalOpen(false); setSelectedFile(null); } }}
+                  className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-200 rounded-lg disabled:opacity-50"
+                >Cancel</button>
                 <button type="submit" className="px-4 py-2 text-sm font-medium text-white bg-blue-900 rounded-lg flex items-center justify-center gap-2" disabled={!selectedFile || isUploadingFile}>
                   {isUploadingFile ? <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></span> : null}
                   Save

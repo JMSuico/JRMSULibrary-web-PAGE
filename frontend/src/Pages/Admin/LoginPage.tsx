@@ -3,6 +3,7 @@ import { useLocation } from 'react-router';
 import { LoginForm } from '@/src/Features/Auth/components/LoginForm';
 import { useToast } from '@/src/Hooks/useToast';
 import { useGlobalAutoRefresh } from '@/src/Hooks/useGlobalAutoRefresh';
+import { ADMIN_LAYOUT_IMPORTER, prefetchRoute } from '@/src/Libs/routePrefetch';
 import jrmsuLogo from '@/src/Assets/assets/JRMSU-removebg-preview.png';
 
 export default function LoginPage() {
@@ -11,6 +12,12 @@ export default function LoginPage() {
 
   // Monitor server connection: if server drops and reconnects, force reload. (Ignores normal CMS updates)
   useGlobalAutoRefresh(15000, true);
+
+  // Warm AdminLayout + Dashboard chunks in browser cache while user logs in
+  useEffect(() => {
+    void ADMIN_LAYOUT_IMPORTER().catch(() => {});
+    prefetchRoute('/admin');
+  }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);

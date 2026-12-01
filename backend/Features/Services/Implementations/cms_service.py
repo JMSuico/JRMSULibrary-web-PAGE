@@ -105,14 +105,10 @@ class ManagedFileService(IManagedFileService):
         return self._repo.get_by_id(id)
 
     def create(self, data: dict, uploaded_file=None):
-        from rest_framework.exceptions import ValidationError
-        category = data.get('category')
-        if category in ['Manual', 'OrgStructure', 'Excellence']:
-            all_files = self._repo.get_all()
-            for f in all_files:
-                if getattr(f, 'category', '') == category:
-                    self.delete(f.id)
+        from django.db import transaction
+        from Features.Helpers.idempotency_helper import IdempotencyHelper
 
+        category = data.get('category')
         if uploaded_file:
             ext = uploaded_file.name.split('.')[-1].lower()
             allowed_extensions = {'pdf', 'doc', 'docx', 'png', 'jpg', 'jpeg', 'webp', 'txt', 'csv', 'xlsx', 'xls', 'ppt', 'pptx', 'pub', 'zip'}
@@ -122,20 +118,40 @@ class ManagedFileService(IManagedFileService):
                 allowed_extensions = {'png', 'jpg', 'jpeg', 'webp', 'svg'}
 
             if ext not in allowed_extensions:
-                raise ValidationError({'error': f'Invalid file type for category {category}. Allowed: {", ".join(allowed_extensions)}'})
-            MalwareScannerHelper.verify_file_safety(uploaded_file)
-            if category in ['OrgStructure', 'Excellence']:
+                raise ValidationError({'error': f'Invalid file type for category {category}. Allowed: {", ".join(sorted(allowed_extensions))}'})
+
+            if category in ['OrgStructure', 'Excellence'] and ext != 'svg':
+                MalwareScannerHelper.verify_image_safety(uploaded_file)
                 uploaded_file = ImageOptimizerHelper.optimize_uploaded_image(uploaded_file)
+            elif ext == 'svg':
+                uploaded_file.seek(0)
+                raw_svg = uploaded_file.read(524288)
+                uploaded_file.seek(0)
+                lowered = raw_svg.decode('utf-8', errors='ignore').lower()
+                if '<svg' not in lowered or '<script' in lowered or 'javascript:' in lowered:
+                    raise ValidationError({'error': 'Invalid or unsafe SVG image payload.'})
+                IdempotencyHelper.ensure_unique_upload_name(uploaded_file)
+            else:
+                MalwareScannerHelper.verify_file_safety(uploaded_file)
+                IdempotencyHelper.ensure_unique_upload_name(uploaded_file)
             data['file'] = uploaded_file
-            
+
         if 'is_active' in data:
             val = data['is_active']
             if isinstance(val, str):
                 data['is_active'] = val.lower() in ('true', '1', 'on', 'yes')
         else:
             data['is_active'] = False
-            
-        item = self._repo.create(data)
+
+        with transaction.atomic():
+            if category in ['Manual', 'OrgStructure', 'Excellence']:
+                all_files = self._repo.get_all()
+                for f in all_files:
+                    if getattr(f, 'category', '') == category:
+                        self.delete(f.id)
+
+            item = self._repo.create(data)
+
         if category in ['OrgStructure', 'Excellence'] and item and getattr(item, 'file', None):
             ImageOptimizerHelper.ensure_thumbnail_for_field(item.file)
         return item

@@ -36,7 +36,14 @@ export function CreateBatchModal({ isOpen, onClose, onSubmit }: CreateBatchModal
       <div className="bg-white rounded-xl shadow-xl w-full max-w-md overflow-hidden animate-modal-card">
         <div className="flex justify-between items-center p-4 border-b border-gray-100 bg-gray-50">
           <h2 className="text-lg font-semibold text-gray-900 m-0">Create New Acquisition Batch</h2>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-600">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => {
+              if (!saving) onClose();
+            }}
+            className="text-gray-400 hover:text-gray-600 disabled:opacity-40 cursor-pointer"
+          >
             <X size={20} />
           </button>
         </div>

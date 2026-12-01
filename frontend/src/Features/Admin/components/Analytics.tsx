@@ -92,7 +92,7 @@ function ChartCard({
 export function Analytics() {
   const [isPdfGenerating, setIsPdfGenerating] = useState(false);
   const [last, setLast] = useState<Date>(new Date());
-  const { showToast } = useToast();
+  const { showToast, upsertToast, updateToast } = useToast();
 
   const [feedbackView, setFeedbackView] = usePersistentState<'card' | 'table'>(
     'admin:analytics:feedbackView',
@@ -193,6 +193,8 @@ export function Analytics() {
 
   const exportPdf = useCallback(async () => {
     if (isPdfGenerating) return;
+    const toastId = `analytics-pdf-${Date.now()}`;
+    upsertToast(toastId, 'Exporting analytics PDF...', 'loading');
     try {
       setIsPdfGenerating(true);
       const [{ default: jsPDF }, { default: html2canvas }] = await Promise.all([
@@ -278,14 +280,14 @@ export function Analytics() {
       }
 
       pdf.save(`JRMSU-Library-Analytics-${now.toISOString().slice(0, 10)}.pdf`);
-      showToast('PDF saved successfully', 'success');
+      updateToast(toastId, { message: 'PDF saved successfully', type: 'success' });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      showToast(`Failed to generate PDF: ${message}`, 'error');
+      updateToast(toastId, { message: `Failed to generate PDF: ${message}`, type: 'error' });
     } finally {
       setIsPdfGenerating(false);
     }
-  }, [isPdfGenerating, showToast]);
+  }, [isPdfGenerating, upsertToast, updateToast]);
 
   const stars = (n: number) =>
     Array.from({ length: 5 }, (_, i) => (

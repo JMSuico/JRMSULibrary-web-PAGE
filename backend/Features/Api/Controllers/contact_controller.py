@@ -17,6 +17,15 @@ class ContactMessageViewSet(viewsets.ViewSet):
             return [permissions.AllowAny()]
         return [permissions.IsAuthenticated()]
 
+    def get_throttles(self):
+        if self.action in ['upload_attachment', 'create']:
+            from Features.Helpers.throttles import ContactAttachmentRateThrottle
+            return [ContactAttachmentRateThrottle()]
+        if self.action in ['reply', 'bulk_reply', 'reply_with_files']:
+            from Features.Helpers.throttles import AdminUploadRateThrottle
+            return [AdminUploadRateThrottle()]
+        return super().get_throttles()
+
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.service = ContactService()

@@ -31,7 +31,7 @@ export function BatchHistory() {
   const [selectedBatchIds, setSelectedBatchIds] = useState<Set<number>>(new Set());
   const [confirmModal, setConfirmModal] = useState<{ isOpen: boolean; title: string; message: string; onConfirm: () => void } | null>(null);
   const [isRemoving, setIsRemoving] = useState(false);
-  const { showToast, removeToast } = useToast();
+  const { showToast, upsertToast, updateToast, removeToast } = useToast();
   const { undoState, triggerDelete, cancelDelete, executeNow } = useUndoDelete();
 
   const {
@@ -432,6 +432,8 @@ export function BatchHistory() {
                                 title: 'Restore Batch',
                                 message: `Are you sure you want to restore "${batch.name}"? It will become open.`,
                                 onConfirm: async () => {
+                                  const toastId = `batch-restore-${batch.id}-${Date.now()}`;
+                                  upsertToast(toastId, `Restoring batch "${batch.name}"...`, 'loading');
                                   try {
                                     captureNow(batch.id);
                                     await batchApi.reopenBatch(batch.id);
@@ -439,12 +441,12 @@ export function BatchHistory() {
                                     setLastAnchorId(batch.id);
                                     revalidateCacheByPrefix('admin:batch');
                                     revalidateCacheByPrefix('admin:dashboard');
-                                    showToast('Batch restored successfully', 'success');
+                                    updateToast(toastId, { message: 'Batch restored successfully', type: 'success' });
                                     pendingScrollBatchIdRef.current = batch.id;
                                     await refetch();
                                   } catch (err: unknown) {
                                     const message = err instanceof Error ? err.message : 'Failed to restore batch';
-                                    showToast(message, 'error');
+                                    updateToast(toastId, { message, type: 'error' });
                                   }
                                 },
                               });

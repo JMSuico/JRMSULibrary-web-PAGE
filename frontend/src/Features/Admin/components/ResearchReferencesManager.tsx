@@ -27,6 +27,7 @@ import { PAGE_SIZE_OPTIONS } from '@/src/Hooks/usePagination';
 import { ExcelUploadModal } from '@/src/Features/Admin/components/ExcelUploadModal';
 import { DragDropFileUpload } from '@/src/Components/Shared/DragDropFileUpload';
 import { ScrollableSelect, type ScrollableSelectOption } from '@/src/Components/Shared/ScrollableSelect';
+import { enqueueUploadJob } from '@/src/Libs/uploadJobManager';
 
 const DEPT_SHORT: Record<string, string> = {
   'Research of Bachelor of Science in Forestry (BSF)': 'BSF',
@@ -59,7 +60,7 @@ export function ResearchReferencesManager({ active = true }: { active?: boolean 
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [isDeletingBulk, setIsDeletingBulk] = useState(false);
 
-  const { showToast, removeToast } = useToast();
+  const { showToast, upsertToast, updateToast, removeToast } = useToast();
   const { undoState, triggerDelete, cancelDelete, executeNow } = useUndoDelete();
   const scrollRef = useDraggableScroll<HTMLDivElement>();
 
@@ -152,9 +153,12 @@ export function ResearchReferencesManager({ active = true }: { active?: boolean 
   const handleSave = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (isSaving) return;
-    captureNow(editingRef?.id ?? null);
+    const targetEditing = editingRef;
+    captureNow(targetEditing?.id ?? null);
     setIsSaving(true);
-    showToast('Saving reference...', 'info');
+    const toastId = `ref-save-${targetEditing?.id ?? 'new'}-${Date.now()}`;
+    const refTitle = String(new FormData(e.currentTarget).get('title') ?? 'Reference').trim() || 'Reference';
+    upsertToast(toastId, `Saving reference "${refTitle}"...`, 'loading');
 
     const fd = new FormData(e.currentTarget);
     const catValue = formCategory;
@@ -182,24 +186,43 @@ export function ResearchReferencesManager({ active = true }: { active?: boolean 
     try {
       let savedRef: ResearchReference;
 
-      if (editingRef) {
-        if (editingRef.access_type === 'file' && accessType !== 'file') {
-          await referenceApi.removeReferenceFile(editingRef.id);
+      if (targetEditing) {
+        if (targetEditing.access_type === 'file' && accessType !== 'file') {
+          await referenceApi.removeReferenceFile(targetEditing.id);
         }
-        savedRef = await referenceApi.updateReference(editingRef.id, payload);
-        showToast('Reference updated successfully', 'success');
+        savedRef = await referenceApi.updateReference(targetEditing.id, payload);
       } else {
         savedRef = await referenceApi.createReference(payload);
-        showToast('Reference created successfully', 'success');
       }
 
       if (accessType === 'file' && selectedFile) {
         const fileData = new FormData();
         fileData.append('access_file', selectedFile);
-        await referenceApi.uploadReferenceFile(savedRef.id, fileData);
+        removeToast(toastId);
+        await enqueueUploadJob({
+          module: 'references',
+          endpoint: `/research-references/${savedRef.id}/upload_file/`,
+          method: 'POST',
+          formData: fileData,
+          label: `document "${refTitle}"`,
+          revalidatePrefixes: ['admin:references', 'admin:dashboard'],
+          onSuccess: async () => {
+            markLocalSave();
+            await refetch();
+          },
+          onError: () => {
+            void refetch();
+          },
+        });
+      } else {
+        updateToast(toastId, {
+          message: `Reference ${targetEditing ? 'updated' : 'created'} successfully`,
+          type: 'success',
+        });
       }
 
       setIsModalOpen(false);
+      setSelectedFile(null);
       markLocalSave();
       revalidateCacheByPrefix('admin:references');
       const refreshed = await refetch();
@@ -215,7 +238,7 @@ export function ResearchReferencesManager({ active = true }: { active?: boolean 
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to save reference';
-      showToast(message, 'error');
+      updateToast(toastId, { message, type: 'error' });
     } finally {
       setIsSaving(false);
     }

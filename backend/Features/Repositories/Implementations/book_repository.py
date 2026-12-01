@@ -105,14 +105,15 @@ class NewlyAcquiredBookRepository(INewlyAcquiredBookRepository):
             return None
 
     def create(self, data: dict, files: dict = None) -> Any:
-        book = NewlyAcquiredBook(**data)
-        if files and 'cover_image' in files:
+        clean_data = {k: v for k, v in data.items() if k != 'cover_image' or hasattr(v, 'read')}
+        book = NewlyAcquiredBook(**clean_data)
+        if files and 'cover_image' in files and files['cover_image']:
             book.cover_image = files['cover_image']
         book.save()
         return book
 
     def update(self, book_id: int, data: dict, files: dict = None) -> Optional[NewlyAcquiredBook]:
-        book = self.get_by_id(book_id)
+        book = NewlyAcquiredBook.objects.select_for_update().filter(id=book_id).first()
         if not book:
             return None
 
@@ -120,6 +121,9 @@ class NewlyAcquiredBookRepository(INewlyAcquiredBookRepository):
         cover_replaced = bool(files and 'cover_image' in files and files['cover_image'])
 
         for key, value in data.items():
+            # Never erase or corrupt cover_image from empty string / URL metadata updates
+            if key == 'cover_image':
+                continue
             setattr(book, key, value)
         if cover_replaced:
             book.cover_image = files['cover_image']

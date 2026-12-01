@@ -6,9 +6,10 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from PIL import Image
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import DatabaseError, connection
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import TestCase, override_settings
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -18,6 +19,7 @@ from Features.Helpers.image_optimizer_helper import ImageOptimizerHelper
 from Features.Repositories.Implementations.book_repository import NewlyAcquiredBookRepository
 from Features.Services.Implementations.batch_service import BatchService
 from Features.Services.Implementations.health_service import HealthService
+from Features.Services.Implementations.report_service import ReportService
 from Features.signals import update_global_timestamp
 
 
@@ -55,7 +57,7 @@ class TestHealthEndpointAndService(TestCase):
         self.assertEqual(fail_response.data["status"], "unhealthy")
 
 
-class TestBatchServiceTransactionBoundary(TransactionTestCase):
+class TestBatchServiceConcurrencyAndMediaCleanup(TestCase):
     def test_update_book_prepares_images_outside_atomic_block(self):
         with tempfile.TemporaryDirectory() as tmp_media:
             with override_settings(MEDIA_ROOT=tmp_media, USE_S3_STORAGE=False):
@@ -71,18 +73,19 @@ class TestBatchServiceTransactionBoundary(TransactionTestCase):
                     category="Computer Science",
                 )
                 service = BatchService()
-                observed_prepare_atomic = []
-                observed_repo_atomic = []
+                baseline_depth = len(connection.atomic_blocks)
+                observed_prepare_depths = []
+                observed_repo_depths = []
 
                 original_prepare = BatchService._prepare_cover_files
                 original_repo_update = service.book_repo.update
 
                 def spying_prepare(files):
-                    observed_prepare_atomic.append(connection.in_atomic_block)
+                    observed_prepare_depths.append(len(connection.atomic_blocks))
                     return original_prepare(files)
 
                 def spying_repo_update(book_id, data, files=None):
-                    observed_repo_atomic.append(connection.in_atomic_block)
+                    observed_repo_depths.append(len(connection.atomic_blocks))
                     return original_repo_update(book_id, data, files)
 
                 upload = _make_png_upload("updated_cover.png")
@@ -102,12 +105,11 @@ class TestBatchServiceTransactionBoundary(TransactionTestCase):
 
                 self.assertIsNotNone(updated)
                 self.assertEqual(updated.title, "Updated Concurrent Title")
-                # Heavy CPU image prep must run OUTSIDE transaction.atomic(); DB write runs INSIDE.
-                self.assertEqual(observed_prepare_atomic, [False])
-                self.assertEqual(observed_repo_atomic, [True])
+                # Heavy CPU image prep runs at caller depth (no service transaction lock);
+                # DB write runs +1 level deeper inside BatchService's tight transaction.atomic().
+                self.assertEqual(observed_prepare_depths, [baseline_depth])
+                self.assertEqual(observed_repo_depths, [baseline_depth + 1])
 
-
-class TestBatchServiceConcurrencyAndMediaCleanup(TestCase):
     def test_atomic_save_image_sets_nginx_readable_permissions(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             source_path = os.path.join(tmp_dir, "cover.png")
@@ -173,3 +175,25 @@ class TestGlobalSignalDeferral(TestCase):
 
             update_global_timestamp(fake_sender)
             mock_on_commit.assert_called_once()
+
+
+class TestDashboardSummaryVersionedCache(TestCase):
+    def test_summary_caches_and_invalidates_on_version_bump(self):
+        cache.clear()
+        calls = 0
+
+        def compute():
+            nonlocal calls
+            calls += 1
+            return {"total_books": 100 + calls}
+
+        first = ReportService.get_or_compute_summary("summary", "this-month", compute)
+        second = ReportService.get_or_compute_summary("summary", "this-month", compute)
+        self.assertEqual(first, {"total_books": 101})
+        self.assertEqual(second, {"total_books": 101})
+        self.assertEqual(calls, 1)
+
+        ReportService.bump_dashboard_summary_version()
+        third = ReportService.get_or_compute_summary("summary", "this-month", compute)
+        self.assertEqual(third, {"total_books": 102})
+        self.assertEqual(calls, 2)

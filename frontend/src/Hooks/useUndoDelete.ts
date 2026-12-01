@@ -15,9 +15,20 @@ export function useUndoDelete() {
   const onUndoRef = useRef<(() => void) | null>(null);
 
   const triggerDelete = useCallback((itemName: string, onExecuteDelete: () => void, onUndoLocal: () => void) => {
-    // Clear any existing timer
-    if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    if (intervalRef.current) clearInterval(intervalRef.current);
+    // Flush any previous pending deletion immediately so rapid consecutive deletes never leak prior items
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+      if (deleteActionRef.current) {
+        const previousDelete = deleteActionRef.current;
+        deleteActionRef.current = null;
+        previousDelete();
+      }
+    }
+    if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
+    }
 
     deleteActionRef.current = onExecuteDelete;
     onUndoRef.current = onUndoLocal;

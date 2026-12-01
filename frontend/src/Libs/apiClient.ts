@@ -196,7 +196,11 @@ export function isSilentApiEndpoint(endpoint: string): boolean {
   });
 }
 
-export const apiClient = async (endpoint: string, options: RequestInit = {}) => {
+export interface ApiRequestInit extends RequestInit {
+  idempotencyKey?: string;
+}
+
+export const apiClient = async (endpoint: string, options: ApiRequestInit = {}) => {
   const isExternalLike =
     endpoint.startsWith('http://') ||
     endpoint.startsWith('https://') ||
@@ -207,6 +211,7 @@ export const apiClient = async (endpoint: string, options: RequestInit = {}) => 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(trustedOrigin ? { 'X-CSRFToken': getCookie('csrftoken') || '' } : {}),
+    ...(trustedOrigin && options.idempotencyKey ? { 'X-Idempotency-Key': options.idempotencyKey } : {}),
     ...((options.headers as Record<string, string>) || {}),
   };
 

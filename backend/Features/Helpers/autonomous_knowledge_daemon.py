@@ -49,13 +49,17 @@ class AutonomousKnowledgeDaemon:
     @classmethod
     def start_daemon(cls, interval_seconds: int = DEFAULT_POLL_INTERVAL_SECONDS) -> Optional['AutonomousKnowledgeDaemon']:
         """
-        Starts the singleton daemon thread. Idempotent across multiple calls.
+        Starts the singleton daemon thread. Restarts automatically if an existing thread died.
         """
         global _DAEMON_INSTANCE
         with _DAEMON_LOCK:
-            if _DAEMON_INSTANCE is not None and _DAEMON_INSTANCE._is_running:
-                logger.debug("[KnowledgeDaemon] Daemon already active.")
-                return _DAEMON_INSTANCE
+            if _DAEMON_INSTANCE is not None:
+                thread = getattr(_DAEMON_INSTANCE, '_thread', None)
+                is_alive = bool(thread is not None and thread.is_alive())
+                if _DAEMON_INSTANCE._is_running and is_alive:
+                    logger.debug("[KnowledgeDaemon] Daemon already active.")
+                    return _DAEMON_INSTANCE
+                _DAEMON_INSTANCE._is_running = False
 
             daemon = cls(interval_seconds=interval_seconds)
             daemon._start()

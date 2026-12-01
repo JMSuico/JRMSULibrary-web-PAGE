@@ -17,6 +17,8 @@ import {
   renderOrgBranchConnectors,
   resolvePersonnelHierarchy,
 } from '@/src/Libs/personnelOrgUtils';
+import { compressUploadImageIfNeeded } from '@/src/Libs/imageUploadCompression';
+import { enqueueUploadJob } from '@/src/Libs/uploadJobManager';
 
 function getErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof Error && err.message) {
@@ -159,51 +161,60 @@ export function PersonnelManager({ active }: { active: boolean }) {
   const handlePersonnelSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (isSavingPersonnel) return;
-    const targetAnchorId = editingPersonnelId ?? (editingChiefOrder ? chiefLibrarian.id ?? null : null);
+    const targetEditId = editingPersonnelId;
+    const targetAnchorId = targetEditId ?? (editingChiefOrder ? chiefLibrarian.id ?? null : null);
     captureNow(targetAnchorId);
     setIsSavingPersonnel(true);
-    showToast('Saving personnel...', 'info');
 
     const formData = new FormData(e.currentTarget);
+    const personName = String(formData.get('name') ?? 'Personnel').trim() || 'Personnel';
 
-    try {
-      if (personnelPhoto) {
-        formData.append('photo', personnelPhoto);
-      }
-
-      let savedId: number | undefined;
-
-      if (editingPersonnelId !== null) {
-        const updated = await personnelApi.updatePersonnel(editingPersonnelId, formData);
-        savedId = updated.id ?? editingPersonnelId;
-        mutate((prev = []) =>
-          prev
-            .map((p) => (p.id === editingPersonnelId ? updated : p))
-            .sort((a, b) => a.order - b.order)
-        );
-        showToast('Personnel updated successfully', 'success');
-      } else {
-        const created = await personnelApi.createPersonnel(formData);
-        savedId = created.id;
-        mutate((prev = []) => [...prev, created].sort((a, b) => a.order - b.order));
-        showToast('Personnel created successfully', 'success');
-      }
-
-      markLocalSave();
-      closePersonnelModal();
-      if (savedId !== undefined) {
-        setLastAnchorId(savedId);
-      }
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          restoreNow(savedId ?? null);
-        });
-      });
-    } catch (err: unknown) {
-      showToast(getErrorMessage(err, 'Failed to save personnel'), 'error');
-    } finally {
-      setIsSavingPersonnel(false);
+    if (personnelPhoto) {
+      const compressedPhoto = await compressUploadImageIfNeeded(personnelPhoto);
+      formData.append('photo', compressedPhoto);
     }
+
+    const endpoint = targetEditId !== null ? `/personnel/${targetEditId}/` : '/personnel/';
+    const method = targetEditId !== null ? 'PATCH' : 'POST';
+
+    await enqueueUploadJob({
+      module: 'personnel',
+      endpoint,
+      method,
+      formData,
+      label: `personnel "${personName}"`,
+      revalidatePrefixes: [PERSONNEL_CACHE_KEY, 'public:personnel', 'admin:dashboard'],
+      onSuccess: (result) => {
+        const saved = result as Personnel | null;
+        const savedId = saved?.id ?? targetEditId ?? undefined;
+        if (saved) {
+          if (targetEditId !== null) {
+            mutate((prev = []) =>
+              prev
+                .map((p) => (p.id === targetEditId ? saved : p))
+                .sort((a, b) => a.order - b.order),
+            );
+          } else {
+            mutate((prev = []) => [...prev, saved].sort((a, b) => a.order - b.order));
+          }
+        }
+        markLocalSave();
+        if (savedId !== undefined) {
+          setLastAnchorId(savedId);
+        }
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            restoreNow(savedId ?? null);
+          });
+        });
+      },
+      onError: () => {
+        void refetch();
+      },
+    });
+
+    setIsSavingPersonnel(false);
+    closePersonnelModal();
   };
 
   const openEditPersonnel = (person: Personnel, isChief: boolean = false) => {
@@ -491,8 +502,9 @@ export function PersonnelManager({ active }: { active: boolean }) {
                 <h2 className="text-lg font-bold text-gray-900">{modalTitle}</h2>
                 <button
                   type="button"
-                  onClick={closePersonnelModal}
-                  className="text-gray-400 hover:text-gray-600"
+                  disabled={isSavingPersonnel}
+                  onClick={() => { if (!isSavingPersonnel) closePersonnelModal(); }}
+                  className="text-gray-400 hover:text-gray-600 disabled:opacity-40 cursor-pointer"
                 >
                   ×
                 </button>
