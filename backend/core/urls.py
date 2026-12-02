@@ -128,6 +128,39 @@ def secure_media_serve(request, path, document_root=None, show_indexes=False):
             ]
             resolved_path = _find_ebook_fallback_by_basename(ebook_roots, req_basename, clean_rel)
 
+        if (
+            not resolved_path
+            and clean_rel.lower().endswith("_thumb.webp")
+            and not clean_rel.lower().startswith("e_resources/")
+        ):
+            rel_stem = clean_rel[:-len("_thumb.webp")]
+            raster_exts = (".webp", ".jpg", ".jpeg", ".png", ".WEBP", ".JPG", ".JPEG", ".PNG")
+            if doc_root_str:
+                for ext in raster_exts:
+                    src_path = _safe_join_under(doc_root_str, f"{rel_stem}{ext}")
+                    if src_path:
+                        try:
+                            from Features.Helpers.image_optimizer_helper import ImageOptimizerHelper
+                            ImageOptimizerHelper.generate_thumbnail_on_disk(src_path)
+                            thumb_cand = ImageOptimizerHelper.get_thumbnail_path(src_path)
+                            if os.path.isfile(thumb_cand):
+                                resolved_path = thumb_cand
+                        except Exception:
+                            pass
+                        if not resolved_path:
+                            resolved_path = src_path
+                        break
+
+            if not resolved_path:
+                for asset_root in ("/app/frontend_assets", frontend_src_assets):
+                    for ext in raster_exts:
+                        src_path = _safe_join_under(asset_root, f"{rel_stem}{ext}")
+                        if src_path:
+                            resolved_path = src_path
+                            break
+                    if resolved_path:
+                        break
+
     if not resolved_path:
         raise Http404("Media file not found.")
 
@@ -136,8 +169,11 @@ def secure_media_serve(request, path, document_root=None, show_indexes=False):
 
     content_type, _ = mimetypes.guess_type(resolved_path)
     if not content_type:
-        if resolved_path.lower().endswith(".pdf"):
+        lower_resolved = resolved_path.lower()
+        if lower_resolved.endswith(".pdf"):
             content_type = "application/pdf"
+        elif lower_resolved.endswith(".webp"):
+            content_type = "image/webp"
         else:
             content_type = "application/octet-stream"
 

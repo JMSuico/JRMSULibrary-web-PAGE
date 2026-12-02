@@ -78,7 +78,7 @@ export const libraryServices = [
     ],
     steps: [
       { step: '01', client: 'Select book(s) using OPAC', agency: 'Assist in locating materials', fees: 'None', time: '10 min' },
-      { step: '02', client: 'Present ID and selected materials', agency: 'Check ID, login ILS, scan barcodes, print receipt', fees: 'None', time: '5 min' },
+      { step: '02', client: 'Present ID and selected materials', agency: 'Check ID, verify and record in ILS, print receipt', fees: 'None', time: '5 min' },
       { step: '03', client: 'Receive borrowed materials', agency: 'Release materials to borrower', fees: 'None', time: '3 min' },
       { step: '04', client: 'Accomplish feedback form', agency: 'Provide CSM form', fees: 'None', time: '5 min' },
     ],
@@ -117,7 +117,7 @@ export const libraryServices = [
       'For Overdue: Official Receipt from Cashier',
     ],
     steps: [
-      { step: '01', client: 'Present borrowed materials to circulation', agency: 'Scan/swipe book barcode in ILS return dashboard', fees: 'None', time: '3 min' },
+      { step: '01', client: 'Present borrowed materials to circulation', agency: 'Verify and record book return in ILS dashboard', fees: 'None', time: '3 min' },
       { step: '02', client: 'For Overdue: Pay at cashier, present OR', agency: 'Calculate fines, record OR in logbook', fees: 'PHP 10/hr', time: '15 min', isOverdue: true },
       { step: '03', client: 'Accomplish feedback form', agency: 'Provide CSM form', fees: 'None', time: '5 min' },
     ],
@@ -154,7 +154,7 @@ export const libraryServices = [
       'External: Referral Letter',
     ],
     steps: [
-      { step: '01', client: 'Present ID for logbook, swipe at barcode reader', agency: 'Verify ID validity', fees: 'None', time: '3 min' },
+      { step: '01', client: 'Present ID for logbook, log in manually with username and password', agency: 'Verify ID validity', fees: 'None', time: '3 min' },
       { step: '02', client: 'First-time: get username and password', agency: 'Issue credentials (30 hrs/semester)', fees: 'None', time: '5 min' },
       { step: '03', client: 'Proceed to workstation', agency: 'Assist and monitor as needed', fees: 'None', time: '3 min' },
       { step: '04', client: 'Log out account', agency: 'Instruct user to organize workstation', fees: 'None', time: '3 min' },

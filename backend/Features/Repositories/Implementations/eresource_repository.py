@@ -7,6 +7,12 @@ from Features.Repositories.Interfaces import IEResourceDepartmentRepository, IER
 # Heavy document blobs are excluded from list/tree queries to prevent 100s of MB of TCP/RAM overhead.
 _DEFERRED_FILE_LIST_FIELDS = ('extracted_text', 'summary', 'table_of_contents', 'keywords')
 _DEFERRED_FILE_AI_FIELDS = ('extracted_text',)
+_FILE_DEPARTMENT_SELECT_RELATED = (
+    'department',
+    'department__parent',
+    'department__parent__parent',
+    'department__parent__parent__parent',
+)
 _TREE_PREFETCH_MAX_DEPTH = 6
 
 
@@ -29,6 +35,13 @@ class EResourceDepartmentRepository(IEResourceDepartmentRepository):
             EResourceDepartment.objects.filter(parent=None)
             .prefetch_related(*_build_department_tree_prefetches())
             .order_by('order', 'id')
+        )
+
+    def get_root_department_names(self) -> List[str]:
+        return list(
+            EResourceDepartment.objects.filter(parent=None)
+            .order_by('order', 'id')
+            .values_list('name', flat=True)
         )
 
     def get_all(self):
@@ -58,18 +71,28 @@ class EResourceDepartmentRepository(IEResourceDepartmentRepository):
 class EResourceFileRepository(IEResourceFileRepository):
     def get_all_active(self) -> List[Any]:
         # Defer extracted_text (hundreds of MB across 500+ books); keep summary/TOC/keywords for AI matching.
-        return list(EResourceFile.objects.filter(is_active=True).defer(*_DEFERRED_FILE_AI_FIELDS))
+        return list(
+            EResourceFile.objects.filter(is_active=True)
+            .select_related(*_FILE_DEPARTMENT_SELECT_RELATED)
+            .defer(*_DEFERRED_FILE_AI_FIELDS)
+        )
 
     def get_all(self):
         return list(EResourceFile.objects.defer(*_DEFERRED_FILE_LIST_FIELDS))
 
     def search_active_files(self, tokens: List[str], limit: int = 15) -> List[Any]:
         clean_tokens = [tok.strip() for tok in (tokens or []) if tok and tok.strip()]
-        if not clean_tokens:
+        if not clean_tokens or (limit is not None and limit <= 0):
             return []
 
-        # Phase 1: Prioritize title/name, department, and keyword matches (prevents common words in
-        # extracted_text + alphabetical order_by('name') from cutting off books starting with C-Z)
+        base_qs = (
+            EResourceFile.objects.filter(is_active=True)
+            .defer(*_DEFERRED_FILE_AI_FIELDS)
+            .select_related(*_FILE_DEPARTMENT_SELECT_RELATED)
+        )
+
+        # Phase 1: Fast metadata search (title/name, department, keywords, TOC).
+        # Skip heavy full-table summary/extracted_text TOAST scans whenever metadata matches exist.
         meta_query = Q()
         for tok in clean_tokens:
             meta_query |= (
@@ -78,28 +101,23 @@ class EResourceFileRepository(IEResourceFileRepository):
                 Q(keywords__icontains=tok) |
                 Q(table_of_contents__icontains=tok)
             )
-        meta_matches = list(
-            EResourceFile.objects.filter(is_active=True)
-            .defer(*_DEFERRED_FILE_AI_FIELDS)
-            .select_related('department', 'department__parent')
-            .filter(meta_query)[: max(limit * 3, 40)]
-        )
-        if len(meta_matches) >= limit:
+        meta_matches = list(base_qs.filter(meta_query)[: max(limit * 3, 40)])
+        if meta_matches:
             return meta_matches
 
-        # Phase 2: Supplement with summary / extracted_text matches if needed
-        seen_ids = {getattr(f, 'id', None) for f in meta_matches}
-        body_query = Q()
+        # Phase 2: Lightweight summary fallback before touching full-text TOAST storage.
+        summary_query = Q()
         for tok in clean_tokens:
-            body_query |= Q(summary__icontains=tok) | Q(extracted_text__icontains=tok)
-        extra_matches = list(
-            EResourceFile.objects.filter(is_active=True)
-            .defer(*_DEFERRED_FILE_AI_FIELDS)
-            .select_related('department', 'department__parent')
-            .exclude(id__in=[i for i in seen_ids if i is not None])
-            .filter(body_query)[:limit]
-        )
-        return meta_matches + extra_matches
+            summary_query |= Q(summary__icontains=tok)
+        summary_matches = list(base_qs.filter(summary_query)[:limit])
+        if summary_matches:
+            return summary_matches
+
+        # Phase 3: Last-resort extracted_text scan only when metadata and summary yield 0 matches.
+        text_query = Q()
+        for tok in clean_tokens:
+            text_query |= Q(extracted_text__icontains=tok)
+        return list(base_qs.filter(text_query)[:limit])
 
     def get_by_id(self, id: int):
         return EResourceFile.objects.select_related('department', 'department__parent').filter(id=id).first()

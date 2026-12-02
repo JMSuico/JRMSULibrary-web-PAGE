@@ -3,6 +3,7 @@
 
 import logging
 import os
+import re
 import tempfile
 from io import BytesIO
 from typing import Optional
@@ -79,7 +80,10 @@ class ImageOptimizerHelper:
         original_name = getattr(uploaded_file, 'name', '') or 'image'
         base_name = os.path.basename(original_name)
         stem, ext = os.path.splitext(base_name)
-        stem = stem or 'image'
+        stem = stem.lstrip('.')
+        stem = re.sub(r'[^A-Za-z0-9_-]', '_', stem)
+        stem = re.sub(r'_+', '_', stem).strip('_-')
+        stem = stem[:64].strip('_-') or 'image'
         ext_lower = ext.lower()
 
         if ext_lower == '.svg':

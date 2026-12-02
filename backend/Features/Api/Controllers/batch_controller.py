@@ -1,9 +1,12 @@
 # [Layer: Api/Controllers] — batch_controller.py
 # Endpoints for Batch management
 
+import logging
 from collections.abc import Mapping
+from django.core.exceptions import ObjectDoesNotExist, ValidationError as DjangoValidationError
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from Features.Services.Implementations.batch_service import BatchService
@@ -18,11 +21,35 @@ from Features.Api.Serializers.batch_serializer import (
     BookCategorySerializer
 )
 
+logger = logging.getLogger(__name__)
+
+
 class AcquisitionBatchViewSet(viewsets.ViewSet):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.service = BatchService()
         self.category_service = BookCategoryService()
+
+    @staticmethod
+    def _execute_safe(context_label: str, fn):
+        """Run a mutation and map validation/not-found errors without masking 500s as 400."""
+        try:
+            return fn()
+        except ObjectDoesNotExist as exc:
+            return {"error": str(exc)}, status.HTTP_404_NOT_FOUND
+        except (DRFValidationError, DjangoValidationError, ValueError, KeyError, TypeError) as exc:
+            detail = getattr(exc, "detail", None)
+            return {"error": detail if detail is not None else str(exc)}, status.HTTP_400_BAD_REQUEST
+        except Exception:
+            logger.exception("Unexpected error during %s", context_label)
+            return {"error": "Internal server error. Please retry."}, status.HTTP_500_INTERNAL_SERVER_ERROR
+
+    @classmethod
+    def _execute_safe_response(cls, context_label: str, fn) -> Response:
+        payload, http_status = cls._execute_safe(context_label, fn)
+        if payload is None and http_status == status.HTTP_204_NO_CONTENT:
+            return Response(status=http_status)
+        return Response(payload, status=http_status)
 
     def get_permissions(self):
         if self.action == 'current':
@@ -48,77 +75,79 @@ class AcquisitionBatchViewSet(viewsets.ViewSet):
 
     def create(self, request):
         def _run():
-            try:
-                batch = self.service.create_batch(request.data, request.user.id)
-                serializer = AcquisitionBatchSerializer(batch)
-                return serializer.data, status.HTTP_201_CREATED
-            except Exception as e:
-                return {"error": str(e)}, status.HTTP_400_BAD_REQUEST
+            batch = self.service.create_batch(request.data, request.user.id)
+            serializer = AcquisitionBatchSerializer(batch)
+            return serializer.data, status.HTTP_201_CREATED
 
-        return IdempotencyHelper.execute(request, "batches.create", _run)
+        return IdempotencyHelper.execute(
+            request,
+            "batches.create",
+            lambda: self._execute_safe("batches.create", _run),
+        )
 
     def partial_update(self, request, pk=None):
         def _run():
-            try:
-                batch = self.service.update_batch(pk, request.data, request.user.id)
-                if not batch:
-                    return {"error": "Batch not found"}, status.HTTP_404_NOT_FOUND
-                serializer = AcquisitionBatchSerializer(batch)
-                return serializer.data, status.HTTP_200_OK
-            except Exception as e:
-                return {"error": str(e)}, status.HTTP_400_BAD_REQUEST
+            batch = self.service.update_batch(pk, request.data, request.user.id)
+            if not batch:
+                return {"error": "Batch not found"}, status.HTTP_404_NOT_FOUND
+            serializer = AcquisitionBatchSerializer(batch)
+            return serializer.data, status.HTTP_200_OK
 
-        return IdempotencyHelper.execute(request, f"batches.update.{pk}", _run)
+        return IdempotencyHelper.execute(
+            request,
+            f"batches.update.{pk}",
+            lambda: self._execute_safe(f"batches.update.{pk}", _run),
+        )
 
     @action(detail=True, methods=['post'])
     def close(self, request, pk=None):
-        try:
+        def _run():
             batch = self.service.close_batch(pk, request.user.id)
             if not batch:
-                return Response({"error": "Batch not found"}, status=status.HTTP_404_NOT_FOUND)
-            return Response({"status": "Batch closed"})
-        except Exception as e:
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+                return {"error": "Batch not found"}, status.HTTP_404_NOT_FOUND
+            return {"status": "Batch closed"}, status.HTTP_200_OK
+
+        return self._execute_safe_response(f"batches.close.{pk}", _run)
 
     @action(detail=True, methods=['post'])
     def archive(self, request, pk=None):
-        try:
+        def _run():
             batch = self.service.archive_batch(pk, request.user.id)
             if not batch:
-                return Response({"error": "Batch not found"}, status=status.HTTP_404_NOT_FOUND)
-            return Response({"status": "Batch archived"})
-        except Exception as e:
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+                return {"error": "Batch not found"}, status.HTTP_404_NOT_FOUND
+            return {"status": "Batch archived"}, status.HTTP_200_OK
+
+        return self._execute_safe_response(f"batches.archive.{pk}", _run)
 
     @action(detail=True, methods=['post'])
     def activate(self, request, pk=None):
-        try:
+        def _run():
             batch = self.service.activate_batch(pk, request.user.id)
             if not batch:
-                return Response({"error": "Batch not found"}, status=status.HTTP_404_NOT_FOUND)
-            return Response({"status": "Batch activated as display"})
-        except Exception as e:
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+                return {"error": "Batch not found"}, status.HTTP_404_NOT_FOUND
+            return {"status": "Batch activated as display"}, status.HTTP_200_OK
+
+        return self._execute_safe_response(f"batches.activate.{pk}", _run)
 
     @action(detail=True, methods=['post'])
     def reopen(self, request, pk=None):
-        try:
+        def _run():
             batch = self.service.reopen_batch(pk, request.user.id)
             if not batch:
-                return Response({"error": "Batch not found"}, status=status.HTTP_404_NOT_FOUND)
-            return Response({"status": "Batch reopened"})
-        except Exception as e:
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+                return {"error": "Batch not found"}, status.HTTP_404_NOT_FOUND
+            return {"status": "Batch reopened"}, status.HTTP_200_OK
+
+        return self._execute_safe_response(f"batches.reopen.{pk}", _run)
 
     @action(detail=True, methods=['post'])
     def touch(self, request, pk=None):
-        try:
+        def _run():
             batch = self.service.touch_batch(pk)
             if not batch:
-                return Response({"error": "Batch not found"}, status=status.HTTP_404_NOT_FOUND)
-            return Response({"status": "Batch touched"})
-        except Exception as e:
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+                return {"error": "Batch not found"}, status.HTTP_404_NOT_FOUND
+            return {"status": "Batch touched"}, status.HTTP_200_OK
+
+        return self._execute_safe_response(f"batches.touch.{pk}", _run)
 
     @action(detail=False, methods=['get'])
     def current(self, request):
@@ -132,44 +161,46 @@ class AcquisitionBatchViewSet(viewsets.ViewSet):
     def books(self, request, pk=None):
         """Add a book to a batch. Supports multipart/form-data for cover_image uploads."""
         def _run():
-            try:
-                data = request.data.dict() if hasattr(request.data, 'dict') else dict(request.data)
-                data.pop('cover_image', None)
-                files = request.FILES
-                book = self.service.add_book_to_batch(pk, data, files, request.user.id)
-                serializer = BatchBookSerializer(book, context={'request': request})
-                return serializer.data, status.HTTP_201_CREATED
-            except Exception as e:
-                return {"error": str(e)}, status.HTTP_400_BAD_REQUEST
+            data = request.data.dict() if hasattr(request.data, 'dict') else dict(request.data)
+            data.pop('cover_image', None)
+            files = request.FILES
+            book = self.service.add_book_to_batch(pk, data, files, request.user.id)
+            serializer = BatchBookSerializer(book, context={'request': request})
+            return serializer.data, status.HTTP_201_CREATED
 
-        return IdempotencyHelper.execute(request, f"batches.{pk}.books.create", _run)
+        return IdempotencyHelper.execute(
+            request,
+            f"batches.{pk}.books.create",
+            lambda: self._execute_safe(f"batches.{pk}.books.create", _run),
+        )
 
     @action(detail=True, methods=['delete', 'patch'], url_path='books/(?P<book_id>[^/.]+)')
     def book_detail(self, request, pk=None, book_id=None):
         """Update or remove a book from a batch."""
         if request.method == 'DELETE':
-            try:
+            def _run_delete():
                 deleted = self.service.remove_book_from_batch(pk, book_id, request.user.id)
                 if not deleted:
-                    return Response({"error": "Book not found in this batch"}, status=status.HTTP_404_NOT_FOUND)
-                return Response(status=status.HTTP_204_NO_CONTENT)
-            except Exception as e:
-                return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-        elif request.method == 'PATCH':
-            def _run():
-                try:
-                    data = request.data.dict() if hasattr(request.data, 'dict') else dict(request.data)
-                    data.pop('cover_image', None)
-                    files = request.FILES
-                    book = self.service.update_book_in_batch(pk, book_id, data, files, request.user.id)
-                    if not book:
-                        return {"error": "Book not found in this batch"}, status.HTTP_404_NOT_FOUND
-                    serializer = BatchBookSerializer(book, context={'request': request})
-                    return serializer.data, status.HTTP_200_OK
-                except Exception as e:
-                    return {"error": str(e)}, status.HTTP_400_BAD_REQUEST
+                    return {"error": "Book not found in this batch"}, status.HTTP_404_NOT_FOUND
+                return None, status.HTTP_204_NO_CONTENT
 
-            return IdempotencyHelper.execute(request, f"batches.{pk}.books.update.{book_id}", _run)
+            return self._execute_safe_response(f"batches.{pk}.books.delete.{book_id}", _run_delete)
+        elif request.method == 'PATCH':
+            def _run_patch():
+                data = request.data.dict() if hasattr(request.data, 'dict') else dict(request.data)
+                data.pop('cover_image', None)
+                files = request.FILES
+                book = self.service.update_book_in_batch(pk, book_id, data, files, request.user.id)
+                if not book:
+                    return {"error": "Book not found in this batch"}, status.HTTP_404_NOT_FOUND
+                serializer = BatchBookSerializer(book, context={'request': request})
+                return serializer.data, status.HTTP_200_OK
+
+            return IdempotencyHelper.execute(
+                request,
+                f"batches.{pk}.books.update.{book_id}",
+                lambda: self._execute_safe(f"batches.{pk}.books.update.{book_id}", _run_patch),
+            )
 
     @action(detail=True, methods=['get'])
     def history(self, request, pk=None):
@@ -178,13 +209,13 @@ class AcquisitionBatchViewSet(viewsets.ViewSet):
         return Response(serializer.data)
 
     def destroy(self, request, pk=None):
-        try:
+        def _run():
             user_id = request.user.id if request.user.is_authenticated else None
             if self.service.delete_batch(pk, user_id):
-                return Response(status=status.HTTP_204_NO_CONTENT)
-            return Response({'error': 'Batch not found'}, status=status.HTTP_404_NOT_FOUND)
-        except Exception as e:
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+                return None, status.HTTP_204_NO_CONTENT
+            return {'error': 'Batch not found'}, status.HTTP_404_NOT_FOUND
+
+        return self._execute_safe_response(f"batches.destroy.{pk}", _run)
 
     @staticmethod
     def _extract_category_name(data: object) -> object:

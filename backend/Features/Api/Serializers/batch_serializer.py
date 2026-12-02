@@ -35,6 +35,12 @@ class AcquisitionBatchSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'status', 'is_display_batch', 'opened_at', 'closed_at', 'created_by', 'last_interacted_at']
 
     def get_book_count(self, obj):
+        annotated = getattr(obj, 'annotated_book_count', None)
+        if annotated is not None:
+            return int(annotated)
+        prefetched = getattr(obj, '_prefetched_objects_cache', None)
+        if isinstance(prefetched, dict) and 'books' in prefetched:
+            return len(prefetched['books'])
         return obj.books.count()
 
 class AcquisitionBatchDetailSerializer(AcquisitionBatchSerializer):

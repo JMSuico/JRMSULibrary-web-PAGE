@@ -27,6 +27,8 @@ class ClaudeLLMProvider(ILLMProviderStrategy):
     DEFAULT_CONNECT_TIMEOUT = 1.5
     DEFAULT_API_URL = "https://api.anthropic.com/v1/messages"
     DEFAULT_API_VERSION = "2023-06-01"
+    _CACHE_MIN_SYSTEM_CHARS = 1024
+    _DYNAMIC_RAG_MARKER = "\nSPECIFIC SEARCH RESULTS FOR USER INQUIRY:"
 
     _PLACEHOLDER_PREFIXES = ("change_me_", "your_", "placeholder", "<")
     _AUTH_OR_BILLING_STATUSES = {401, 402, 403}
@@ -179,6 +181,38 @@ class ClaudeLLMProvider(ILLMProviderStrategy):
 
         return "\n\n".join(system_parts), turns
 
+    def _format_system_payload(self, system_prompt: str) -> Any:
+        """
+        Formats the system prompt for Anthropic ephemeral prompt caching when large
+        enough to benefit, splitting out dynamic per-query RAG tails when present
+        while preserving plain string payloads for short test prompts.
+        """
+        if len(system_prompt) < self._CACHE_MIN_SYSTEM_CHARS:
+            return system_prompt
+
+        if self._DYNAMIC_RAG_MARKER in system_prompt:
+            static_prefix, dynamic_tail = system_prompt.split(self._DYNAMIC_RAG_MARKER, 1)
+            if len(static_prefix) >= self._CACHE_MIN_SYSTEM_CHARS:
+                return [
+                    {
+                        "type": "text",
+                        "text": static_prefix,
+                        "cache_control": {"type": "ephemeral"},
+                    },
+                    {
+                        "type": "text",
+                        "text": f"{self._DYNAMIC_RAG_MARKER}{dynamic_tail}",
+                    },
+                ]
+
+        return [
+            {
+                "type": "text",
+                "text": system_prompt,
+                "cache_control": {"type": "ephemeral"},
+            }
+        ]
+
     def _build_payload(
         self,
         messages: List[Dict[str, str]],
@@ -194,7 +228,7 @@ class ClaudeLLMProvider(ILLMProviderStrategy):
             "stream": stream,
         }
         if system_prompt:
-            payload["system"] = system_prompt
+            payload["system"] = self._format_system_payload(system_prompt)
         return payload
 
     def _build_headers(self, stream: bool) -> Dict[str, str]:
