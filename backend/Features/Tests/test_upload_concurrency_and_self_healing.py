@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -88,7 +89,12 @@ class TestImageSecurityAndOptimization(unittest.TestCase):
             img_path = os.path.join(tmpdir, "big.png")
             with open(img_path, "wb") as fh:
                 fh.write(_make_valid_png_bytes(1600, 1600))
-            res = ImageOptimizerHelper.optimize_existing_file_in_place(img_path, force=True)
+            res = ImageOptimizerHelper.optimize_existing_file_in_place(
+                img_path,
+                max_width=400,
+                max_height=400,
+                max_bytes=100,
+            )
             self.assertTrue(res["optimized"])
             mode = os.stat(img_path).st_mode & 0o777
             # On POSIX, mode must allow world read (0644); on Windows this checks readable bits cleanly
@@ -182,7 +188,11 @@ class TestRepositoryAndServiceIntegrity(unittest.TestCase):
         repo = LibraryInteriorImageRepository()
         fake_instance = MagicMock()
         fake_instance.title = "Old"
-        with patch("Features.Repositories.Implementations.gallery_repository.LibraryInteriorImage") as MockModel:
+        with (
+            patch("Features.Repositories.Implementations.gallery_repository.LibraryInteriorImage") as MockModel,
+            patch("django.db.transaction.atomic", side_effect=lambda *a, **kw: nullcontext()),
+            patch("django.db.transaction.on_commit", side_effect=lambda fn, *a, **kw: fn()),
+        ):
             MockModel.objects.filter.return_value.first.return_value = fake_instance
             MockModel.objects.select_for_update.return_value.filter.return_value.first.return_value = fake_instance
 
@@ -196,7 +206,11 @@ class TestRepositoryAndServiceIntegrity(unittest.TestCase):
 
         repo = EResourceFileRepository()
         fake_instance = MagicMock()
-        with patch("Features.Repositories.Implementations.eresource_repository.EResourceFile") as MockModel:
+        with (
+            patch("Features.Repositories.Implementations.eresource_repository.EResourceFile") as MockModel,
+            patch("django.db.transaction.atomic", side_effect=lambda *a, **kw: nullcontext()),
+            patch("django.db.transaction.on_commit", side_effect=lambda fn, *a, **kw: fn()),
+        ):
             MockModel.objects.select_related.return_value.filter.return_value.first.return_value = fake_instance
             MockModel.objects.select_for_update.return_value.select_related.return_value.filter.return_value.first.return_value = fake_instance
 
@@ -210,6 +224,7 @@ class TestRepositoryAndServiceIntegrity(unittest.TestCase):
 
         existing_book = MagicMock()
         existing_book.id = 12
+        existing_book.batch_id = 1
         existing_book.title = "Old Book"
         existing_book.cover_image = MagicMock(name="books/covers/real_cover.webp")
         existing_book.cover_image.name = "books/covers/real_cover.webp"
@@ -223,13 +238,17 @@ class TestRepositoryAndServiceIntegrity(unittest.TestCase):
             book_repo=mock_book_repo,
             history_repo=MagicMock(),
         )
-        service.update_book_in_batch(
-            batch_id=1,
-            book_id=12,
-            data={"title": "Edited Title", "cover_image": ""},
-            files={},
-            user_id=1,
-        )
+        with (
+            patch("django.db.transaction.atomic", side_effect=lambda *a, **kw: nullcontext()),
+            patch("django.db.transaction.on_commit", side_effect=lambda fn, *a, **kw: fn()),
+        ):
+            service.update_book_in_batch(
+                batch_id=1,
+                book_id=12,
+                data={"title": "Edited Title", "cover_image": ""},
+                files={},
+                user_id=1,
+            )
 
         called_data = mock_book_repo.update.call_args[0][1]
         self.assertNotIn("cover_image", called_data, "Metadata-only PATCH with empty cover_image string must NOT wipe cover_image")
@@ -306,6 +325,7 @@ class TestSelfHealingRuntimeAndScripts(unittest.TestCase):
             self.assertIsNot(instance, stale_daemon)
         akd._DAEMON_INSTANCE = None
 
+    @unittest.skipUnless((REPO_ROOT / "CommandStart" / "AutomaticUp.bat").exists(), "Requires host repo root with CommandStart/ mounted")
     def test_automatic_up_watchdog_checks_docker_cloudflared_and_avoids_blind_backend_restart(self) -> None:
         auto_up = (REPO_ROOT / "CommandStart" / "AutomaticUp.bat").read_text(encoding="utf-8", errors="ignore")
         repair_ps1 = (REPO_ROOT / "CommandStart" / "RepairDockerDaemon.ps1").read_text(encoding="utf-8", errors="ignore")
@@ -316,6 +336,18 @@ class TestSelfHealingRuntimeAndScripts(unittest.TestCase):
         self.assertIn("Single-Instance Guard", auto_up, "Startup must guard active lock before deleting")
         self.assertNotIn("1. Single-Instance Initialization (Clean stale locks)", auto_up)
         self.assertIn("ConvertFrom-Json", repair_ps1, "RepairDockerDaemon.ps1 must validate JSON syntax via ConvertFrom-Json")
+
+    def test_settings_self_heals_localhost_db_host_inside_docker(self) -> None:
+        settings_src = (BACKEND_ROOT / "core" / "settings.py").read_text(encoding="utf-8")
+        self.assertIn('os.path.exists("/.dockerenv")', settings_src)
+        self.assertIn('_pg_host = "db"', settings_src)
+
+    @unittest.skipUnless((REPO_ROOT / "docker-compose.yml").exists(), "Requires host repo root with docker-compose files")
+    def test_docker_compose_files_isolate_db_host_from_localhost_env(self) -> None:
+        for fname in ("docker-compose.yml", "docker-compose.prod.yml"):
+            text = (REPO_ROOT / fname).read_text(encoding="utf-8")
+            self.assertIn("DB_HOST: ${DOCKER_DB_HOST:-db}", text, f"{fname} must use DOCKER_DB_HOST:-db")
+            self.assertNotIn("DB_HOST: ${DB_HOST:-db}", text, f"{fname} must not inject host DB_HOST=localhost into containers")
 
 
 if __name__ == "__main__":

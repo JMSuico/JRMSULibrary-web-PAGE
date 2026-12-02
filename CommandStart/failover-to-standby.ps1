@@ -45,7 +45,7 @@ Write-Host "`n[3/3] Failover Complete!" -ForegroundColor Cyan
 Write-Host "------------------------------------------------------------"
 Write-Host "Next Steps:"
 Write-Host "1. To route backend traffic to the new primary, set in .env:"
-Write-Host "   DB_HOST=db-standby" -ForegroundColor Green
+Write-Host "   DOCKER_DB_HOST=db-standby" -ForegroundColor Green
 Write-Host "2. Restart backend containers:"
 Write-Host "   docker compose restart backend celery-worker" -ForegroundColor Green
 Write-Host "============================================================" -ForegroundColor Red
