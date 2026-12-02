@@ -224,13 +224,16 @@ elif DB_ENGINE == "mysql":
     }
 
 elif DB_ENGINE == "postgresql":
+    _pg_host = (os.environ.get("DB_HOST") or "localhost").strip()
+    if os.path.exists("/.dockerenv") and _pg_host.lower() in ("", "localhost", "127.0.0.1", "::1"):
+        _pg_host = "db"
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.postgresql",
             "NAME": os.environ.get("DB_NAME", "JRMSUKatipunanCampusLibrary"),
             "USER": os.environ.get("DB_USER", "postgres"),
             "PASSWORD": os.environ.get("DB_PASSWORD", ""),
-            "HOST": os.environ.get("DB_HOST", "localhost"),
+            "HOST": _pg_host,
             "PORT": os.environ.get("DB_PORT", "5432"),
             "CONN_MAX_AGE": 60,
             "CONN_HEALTH_CHECKS": True,

@@ -138,7 +138,7 @@ services:
       DB_NAME: jrmsu_library
       DB_USER: jrmsu_admin
       DB_PASSWORD: ${DB_PASSWORD}
-      DB_HOST: ${DB_HOST:-db}
+      DB_HOST: ${DOCKER_DB_HOST:-db}
       DB_PORT: 5432
       SECRET_KEY: ${SECRET_KEY:-${DJANGO_SECRET_KEY}}
       DEBUG: "False"
@@ -212,7 +212,7 @@ services:
       DB_NAME: jrmsu_library
       DB_USER: jrmsu_admin
       DB_PASSWORD: ${DB_PASSWORD}
-      DB_HOST: ${DB_HOST:-db}
+      DB_HOST: ${DOCKER_DB_HOST:-db}
       DB_PORT: 5432
       SECRET_KEY: ${SECRET_KEY:-${DJANGO_SECRET_KEY}}
       DEBUG: "False"
