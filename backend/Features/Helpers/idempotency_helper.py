@@ -122,7 +122,7 @@ class IdempotencyHelper:
 
         try:
             payload, http_status = handler()
-            if 200 <= int(http_status) < 300 or int(http_status) in (400, 404, 422):
+            if 200 <= int(http_status) < 300:
                 cache.set(
                     res_key,
                     {"data": payload, "status": int(http_status)},

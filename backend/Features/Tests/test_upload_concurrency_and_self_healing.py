@@ -350,5 +350,177 @@ class TestSelfHealingRuntimeAndScripts(unittest.TestCase):
             self.assertNotIn("DB_HOST: ${DB_HOST:-db}", text, f"{fname} must not inject host DB_HOST=localhost into containers")
 
 
+@unittest.skipUnless(HAS_DJANGO_AND_PIL, "Requires backend runtime with Django and Pillow installed")
+class TestStartupSignalsMediaAndBatchOptimization(unittest.TestCase):
+    """Wave 1 TDD regressions for boot lock, signals, filename sanitization, media thumbs, and batch N+1."""
+
+    def test_ready_does_not_wipe_sessions_repeatedly_after_lock_expiry(self) -> None:
+        import Features as features_pkg
+        from Features.apps import FeaturesConfig
+
+        fake_now = [1000.0]
+        lock_store: dict[str, tuple[object, float | None]] = {}
+        recorded_timeouts: list[float | None] = []
+
+        class _FakeCache:
+            def add(self, key, value, timeout=None):
+                recorded_timeouts.append(timeout)
+                entry = lock_store.get(key)
+                if entry is not None:
+                    _, expires_at = entry
+                    if expires_at is None or fake_now[0] < expires_at:
+                        return False
+                expires_at = None if timeout is None else fake_now[0] + float(timeout)
+                lock_store[key] = (value, expires_at)
+                return True
+
+        mock_repo = MagicMock()
+        app_cfg = FeaturesConfig("Features", features_pkg)
+
+        with (
+            patch.object(sys, "argv", ["daphne", "core.asgi:application"]),
+            patch.object(app_cfg, "get_models", return_value=[]),
+            patch("django.core.cache.cache", _FakeCache()),
+            patch(
+                "Features.Repositories.Implementations.user_repository.UserRepository",
+                return_value=mock_repo,
+            ),
+            patch("threading.Thread") as mock_thread,
+        ):
+            app_cfg.ready()
+            fake_now[0] += 25.0  # Simulate worker respawn > 20s later
+            app_cfg.ready()
+            mock_thread.assert_called()
+
+        self.assertLessEqual(
+            mock_repo.clear_all_sessions_and_status.call_count,
+            1,
+            "Worker respawn after >20s must not repeatedly wipe active sessions.",
+        )
+        for timeout_val in recorded_timeouts:
+            if timeout_val is not None:
+                self.assertGreater(
+                    timeout_val,
+                    60,
+                    "Boot session clear lock must not use a short 20s TTL that expires across worker respawns.",
+                )
+
+    def test_batch_history_excluded_from_global_timestamp_signal(self) -> None:
+        from Features.Data.Models import BatchHistory
+        from Features.signals import update_global_timestamp
+
+        with patch("Features.signals.transaction.on_commit") as mock_on_commit:
+            update_global_timestamp(sender=BatchHistory, instance=SimpleNamespace(id=1))
+            mock_on_commit.assert_not_called()
+
+    def test_optimize_uploaded_image_sanitizes_special_chars_in_filename_stem(self) -> None:
+        from Features.Helpers.image_optimizer_helper import ImageOptimizerHelper
+
+        uploaded = SimpleUploadedFile(
+            ".hidden #book? 100%.png",
+            _make_valid_png_bytes(64, 64),
+            content_type="image/png",
+        )
+        optimized = ImageOptimizerHelper.optimize_uploaded_image(uploaded)
+
+        self.assertTrue(optimized.name.endswith(".webp"))
+        self.assertFalse(optimized.name.startswith("."), f"Sanitized filename must not start with '.': {optimized.name}")
+        for forbidden in ("#", "?", "%", " "):
+            self.assertNotIn(
+                forbidden,
+                optimized.name,
+                f"Sanitized filename must not contain '{forbidden}': {optimized.name}",
+            )
+
+    def test_secure_media_serve_generates_missing_thumb_from_source_image(self) -> None:
+        from core.urls import secure_media_serve
+
+        with tempfile.TemporaryDirectory() as tmp_media:
+            books_dir = os.path.join(tmp_media, "newly_arrived_books")
+            os.makedirs(books_dir, exist_ok=True)
+            src_path = os.path.join(books_dir, "sample.jpg")
+            thumb_path = os.path.join(books_dir, "sample_thumb.webp")
+
+            img = Image.new("RGB", (600, 800), (40, 90, 160))
+            img.save(src_path, format="JPEG", quality=85)
+            self.assertFalse(os.path.exists(thumb_path))
+
+            request = SimpleNamespace(META={})
+            response = secure_media_serve(
+                request,
+                "newly_arrived_books/sample_thumb.webp",
+                document_root=tmp_media,
+            )
+            try:
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response["Content-Type"], "image/webp")
+                self.assertTrue(os.path.isfile(thumb_path))
+                self.assertTrue(os.access(thumb_path, os.R_OK))
+                if os.name != "nt":
+                    self.assertEqual(os.stat(thumb_path).st_mode & 0o777, 0o644)
+            finally:
+                if hasattr(response, "close"):
+                    response.close()
+
+    def test_batch_repository_get_all_batches_annotates_book_count_without_n_plus_1(self) -> None:
+        from Features.Api.Serializers.batch_serializer import AcquisitionBatchSerializer
+        from Features.Repositories.Implementations import batch_repository as br_mod
+
+        class _BatchQuerySetStub:
+            def __init__(self, items):
+                self._items = list(items)
+                self.calls = []
+
+            def prefetch_related(self, *args, **kwargs):
+                self.calls.append(("prefetch_related", args, kwargs))
+                return self
+
+            def annotate(self, *args, **kwargs):
+                self.calls.append(("annotate", args, kwargs))
+                return self
+
+            def all(self):
+                self.calls.append(("all", (), {}))
+                return self
+
+            def order_by(self, *args, **kwargs):
+                self.calls.append(("order_by", args, kwargs))
+                return self
+
+            def __iter__(self):
+                return iter(self._items)
+
+        stub_batch = SimpleNamespace(
+            id=1,
+            name="Batch 2026",
+            description="New titles",
+            status="open",
+            is_display_batch=True,
+            opened_at=None,
+            closed_at=None,
+            safety_expiry=None,
+            created_by=None,
+            remarks="",
+            last_interacted_at=None,
+            annotated_book_count=7,
+            book_count=7,
+            books=MagicMock(),
+        )
+        stub_batch.books.count.side_effect = AssertionError("N+1 obj.books.count() must not run when annotated")
+        stub_batch.books.all.return_value = []
+
+        fake_qs = _BatchQuerySetStub([stub_batch])
+        with patch.object(br_mod.AcquisitionBatch, "objects", fake_qs):
+            batches = br_mod.BatchRepository().get_all_batches()
+
+        self.assertEqual(len(batches), 1)
+        self.assertTrue(
+            any(call[0] == "annotate" for call in fake_qs.calls),
+            "BatchRepository.get_all_batches must annotate book counts in the query",
+        )
+        serialized = AcquisitionBatchSerializer(stub_batch).data
+        self.assertEqual(serialized["book_count"], 7)
+
+
 if __name__ == "__main__":
     unittest.main()

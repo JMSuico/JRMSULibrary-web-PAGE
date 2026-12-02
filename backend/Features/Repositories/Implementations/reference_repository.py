@@ -53,6 +53,12 @@ class ResearchReferenceRepository(IResearchReferenceRepository):
             )
         return qs
 
+    def _execute_deferred_token_query(self, q_filter: Q, limit: Optional[int]) -> List[Any]:
+        qs = ResearchReference.objects.filter(q_filter).defer(*self._DEFERRED_HEAVY_FIELDS)
+        if limit is not None:
+            qs = qs[:limit]
+        return list(qs)
+
     def search_multi_token(self, tokens: list, limit: int = 5) -> List[Any]:
         if not tokens:
             return []
@@ -60,16 +66,14 @@ class ResearchReferenceRepository(IResearchReferenceRepository):
         if isinstance(tokens, str):
             tokens = [tokens]
 
-        q_obj = Q()
-        valid_tokens = False
-        for token in tokens:
-            if not token:
-                continue
-            token_str = str(token).strip()
-            if not token_str:
-                continue
-            valid_tokens = True
-            q_obj |= (
+        clean_tokens = [str(token).strip() for token in tokens if token and str(token).strip()]
+        if not clean_tokens:
+            return []
+
+        # Phase 1: Fast metadata/abstract search first to avoid full-table extracted_text TOAST scans.
+        meta_q = Q()
+        for token_str in clean_tokens:
+            meta_q |= (
                 Q(title__icontains=token_str) |
                 Q(author__icontains=token_str) |
                 Q(department__icontains=token_str) |
@@ -78,17 +82,19 @@ class ResearchReferenceRepository(IResearchReferenceRepository):
                 Q(acc_no__icontains=token_str) |
                 Q(abstract__icontains=token_str) |
                 Q(methodology__icontains=token_str) |
-                Q(findings_conclusion__icontains=token_str) |
-                Q(extracted_text__icontains=token_str)
+                Q(findings_conclusion__icontains=token_str)
             )
 
-        if not valid_tokens:
-            return []
+        meta_results = self._execute_deferred_token_query(meta_q, limit)
+        if meta_results:
+            return meta_results
 
-        qs = ResearchReference.objects.filter(q_obj)
-        if limit is not None:
-            qs = qs[:limit]
-        return list(qs)
+        # Phase 2: Fall back to extracted_text only when metadata search finds 0 matches.
+        text_q = Q()
+        for token_str in clean_tokens:
+            text_q |= Q(extracted_text__icontains=token_str)
+
+        return self._execute_deferred_token_query(text_q, limit)
 
     def create(self, data):
         return ResearchReference.objects.create(**data)

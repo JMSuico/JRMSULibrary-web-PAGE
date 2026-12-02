@@ -175,6 +175,13 @@ const extractErrorMessage = async (res: Response): Promise<string> => {
   return res.statusText || `HTTP Error ${res.status}`;
 };
 
+class NonRetryableUploadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NonRetryableUploadError';
+  }
+}
+
 const executeSingleJob = async (jobId: string): Promise<void> => {
   const initialJob = uploadJobStore.getJob(jobId);
   if (!initialJob || initialJob.status === 'succeeded' || initialJob.status === 'failed') {
@@ -204,7 +211,15 @@ const executeSingleJob = async (jobId: string): Promise<void> => {
 
     let body: BodyInit | undefined;
     if (activeJob.payloadType === 'formdata') {
-      body = reconstructFormData(activeJob.formParts);
+      try {
+        body = reconstructFormData(activeJob.formParts);
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Upload attachment could not be restored from local storage; please re-select the file and retry.';
+        throw new NonRetryableUploadError(msg);
+      }
     } else if (activeJob.jsonBody !== undefined && activeJob.jsonBody !== null) {
       headers['Content-Type'] = 'application/json';
       body = activeJob.jsonBody;
@@ -248,16 +263,21 @@ const executeSingleJob = async (jobId: string): Promise<void> => {
 
       emitTerminalSuccessToast(completedJob);
 
+      const cb = callbackRegistry.get(jobId);
+      try {
+        cb?.onSuccess?.(parsedBody, completedJob);
+      } catch {
+        // Do not fail or retry a job already confirmed on the server
+      }
+      cb?.resolve?.(parsedBody);
+      callbackRegistry.delete(jobId);
+      completionPromises.delete(jobId);
+
       completedJob.revalidatePrefixes.forEach((prefix) => revalidateCacheByPrefix(prefix));
       if (typeof window !== 'undefined' && response.status !== 202) {
         window.dispatchEvent(new CustomEvent('cms_updated'));
       }
 
-      const cb = callbackRegistry.get(jobId);
-      cb?.onSuccess?.(parsedBody, completedJob);
-      cb?.resolve?.(parsedBody);
-      callbackRegistry.delete(jobId);
-      completionPromises.delete(jobId);
       notifyJobSubscribers();
       return;
     }
@@ -308,7 +328,8 @@ const executeSingleJob = async (jobId: string): Promise<void> => {
     notifyJobSubscribers();
   } catch (err: unknown) {
     const errMsg = err instanceof Error ? err.message : 'Network connection lost';
-    if (attemptNum < activeJob.maxAttempts) {
+    const isNonRetryable = err instanceof NonRetryableUploadError;
+    if (!isNonRetryable && attemptNum < activeJob.maxAttempts) {
       const delayMs = parseRetryDelayMs(null, attemptNum);
       const retryingJob = uploadJobStore.putJob({
         ...activeJob,

@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict';
 import {
+  reconstructFormData,
   uploadJobStore,
   type UploadJobRecord,
 } from '../uploadJobStore';
+import {
+  fetchWithDedup,
+  getCacheEntry,
+  invalidateCacheByPrefix,
+  isCacheInFlight,
+  mutateCacheEntry,
+  setCacheEntry,
+  subscribeCacheKey,
+} from '../swrCache';
 import {
   UPLOAD_JOB_CONCURRENCY,
   enqueueUploadJob,
@@ -877,6 +887,270 @@ const runTests = async (): Promise<void> => {
     assert.doesNotThrow(() => {
       assert.equal(shouldAttemptChunkReload(brokenStorage, startMs), false);
     });
+  }
+
+  const wave1RegressionTests: Array<{ name: string; run: () => Promise<void> }> = [
+    {
+      name: '8. Callback execution ordering: onSuccess executes before revalidateCacheByPrefix and cms_updated',
+      run: async () => {
+        resetEnvironment();
+        invalidateCacheByPrefix('/api/batches/');
+        setCacheEntry('/api/batches/1/', { id: 1, books: [] });
+
+        const executionOrder: string[] = [];
+        const unsubscribeCache = subscribeCacheKey(
+          '/api/batches/1/',
+          () => {},
+          () => {
+            executionOrder.push('revalidateCacheByPrefix');
+          },
+        );
+        const onCmsUpdated = (): void => {
+          executionOrder.push('cms_updated');
+        };
+        window.addEventListener('cms_updated', onCmsUpdated);
+
+        Object.defineProperty(globalThis, 'fetch', {
+          value: async (): Promise<Response> =>
+            new Response(JSON.stringify({ id: 99, title: 'Ordered Book' }), {
+              status: 201,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          configurable: true,
+          writable: true,
+        });
+
+        try {
+          const { formData } = makeBookFormData(8);
+          await enqueueUploadJob({
+            endpoint: '/api/batches/1/books/',
+            method: 'POST',
+            formData,
+            label: 'Ordered Book',
+            revalidatePrefixes: ['/api/batches/'],
+            onSuccess: () => {
+              executionOrder.push('onSuccess');
+            },
+          });
+          await waitForUploadJobsIdle();
+        } finally {
+          unsubscribeCache();
+          window.removeEventListener('cms_updated', onCmsUpdated);
+        }
+
+        const onSuccessIdx = executionOrder.indexOf('onSuccess');
+        const revalidateIdx = executionOrder.indexOf('revalidateCacheByPrefix');
+        const cmsUpdatedIdx = executionOrder.indexOf('cms_updated');
+
+        assert.ok(onSuccessIdx !== -1, 'Expected onSuccess callback to execute');
+        assert.ok(revalidateIdx !== -1, 'Expected revalidateCacheByPrefix to notify subscriber');
+        assert.ok(cmsUpdatedIdx !== -1, 'Expected cms_updated event to be dispatched on 201 Created');
+        assert.ok(
+          onSuccessIdx < revalidateIdx,
+          `Expected onSuccess (${onSuccessIdx}) before revalidateCacheByPrefix (${revalidateIdx}); got [${executionOrder.join(', ')}]`,
+        );
+        assert.ok(
+          onSuccessIdx < cmsUpdatedIdx,
+          `Expected onSuccess (${onSuccessIdx}) before cms_updated (${cmsUpdatedIdx}); got [${executionOrder.join(', ')}]`,
+        );
+      },
+    },
+    {
+      name: '9. SWR cache optimistic mutation version guard: stale in-flight GET must not overwrite mutateCacheEntry',
+      run: async () => {
+        resetEnvironment();
+        invalidateCacheByPrefix('/api/batches/1/');
+
+        type BatchCacheData = { id: number; books: Array<{ id: number; title: string }> };
+        let resolveSlowFetch!: (value: BatchCacheData) => void;
+        const slowFetcher = (): Promise<BatchCacheData> =>
+          new Promise<BatchCacheData>((resolve) => {
+            resolveSlowFetch = resolve;
+          });
+
+        const inFlightPromise = fetchWithDedup('/api/batches/1/', slowFetcher);
+        assert.equal(isCacheInFlight('/api/batches/1/'), true);
+        await Promise.resolve();
+
+        mutateCacheEntry<BatchCacheData>('/api/batches/1/', () => ({
+          id: 1,
+          books: [{ id: -1, title: 'Optimistic Book' }],
+        }));
+
+        resolveSlowFetch({ id: 1, books: [] });
+        await inFlightPromise;
+
+        const entry = getCacheEntry<BatchCacheData>('/api/batches/1/');
+        assert.ok(entry, 'Cache entry must exist after optimistic mutation');
+        assert.deepEqual(
+          entry.data.books,
+          [{ id: -1, title: 'Optimistic Book' }],
+          'Stale in-flight GET must not overwrite optimistic mutateCacheEntry data',
+        );
+      },
+    },
+    {
+      name: '10. Unrecoverable blob error: reconstructFormData throws explicit Error when blob part lacks bytesBase64 and blob',
+      run: async () => {
+        resetEnvironment();
+
+        assert.throws(
+          () =>
+            reconstructFormData([
+              { name: 'title', kind: 'text', textValue: 'Book' },
+              { name: 'cover_image', kind: 'blob', fileName: 'cover.jpg', mimeType: 'image/jpeg' },
+            ]),
+          (err: unknown) => err instanceof Error && err.message.length > 0,
+          'reconstructFormData must throw an explicit Error when a blob part lacks both bytesBase64 and blob',
+        );
+      },
+    },
+    {
+      name: '11. Succeeded blob stripping: strips heavy bytesBase64 from succeeded jobs while preserving queued blob payloads',
+      run: async () => {
+        resetEnvironment();
+
+        const heavyBase64 = 'A'.repeat(1_400_000);
+        const now = Date.now();
+        uploadJobStore.putJob({
+          id: 'job-succeeded-1',
+          module: 'books',
+          label: 'Completed Book 1',
+          endpoint: '/api/batches/1/books/',
+          method: 'POST',
+          payloadType: 'formdata',
+          formParts: [
+            { name: 'title', kind: 'text', textValue: 'Completed Book 1' },
+            {
+              name: 'cover_image',
+              kind: 'blob',
+              fileName: 'done-1.jpg',
+              mimeType: 'image/jpeg',
+              bytesBase64: heavyBase64,
+            },
+          ],
+          idempotencyKey: 'idem-done-1',
+          status: 'succeeded',
+          attempt: 1,
+          maxAttempts: 3,
+          nextRetryAt: null,
+          lastStatus: 201,
+          revalidatePrefixes: [],
+          createdAt: now - 2000,
+          updatedAt: now - 1000,
+        });
+
+        uploadJobStore.putJob({
+          id: 'job-succeeded-2',
+          module: 'books',
+          label: 'Completed Book 2',
+          endpoint: '/api/batches/1/books/',
+          method: 'POST',
+          payloadType: 'formdata',
+          formParts: [
+            { name: 'title', kind: 'text', textValue: 'Completed Book 2' },
+            {
+              name: 'cover_image',
+              kind: 'blob',
+              fileName: 'done-2.jpg',
+              mimeType: 'image/jpeg',
+              bytesBase64: heavyBase64,
+            },
+          ],
+          idempotencyKey: 'idem-done-2',
+          status: 'succeeded',
+          attempt: 1,
+          maxAttempts: 3,
+          nextRetryAt: null,
+          lastStatus: 201,
+          revalidatePrefixes: [],
+          createdAt: now - 1500,
+          updatedAt: now - 500,
+        });
+
+        const expectedQueuedBytes = [10, 20, 30, 40, 255];
+        const queuedBase64 = Buffer.from(expectedQueuedBytes).toString('base64');
+        uploadJobStore.putJob({
+          id: 'job-queued-1',
+          module: 'books',
+          label: 'Queued Book 1',
+          endpoint: '/api/batches/1/books/',
+          method: 'POST',
+          payloadType: 'formdata',
+          formParts: [
+            { name: 'title', kind: 'text', textValue: 'Queued Book 1' },
+            {
+              name: 'cover_image',
+              kind: 'blob',
+              fileName: 'queued-cover.jpg',
+              mimeType: 'image/jpeg',
+              bytesBase64: queuedBase64,
+            },
+          ],
+          idempotencyKey: 'idem-queued-1',
+          status: 'queued',
+          attempt: 0,
+          maxAttempts: 3,
+          nextRetryAt: null,
+          revalidatePrefixes: [],
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        const rawPersisted = mockLocal.getItem('jrmsu_upload_job_meta_v1');
+        assert.ok(rawPersisted, 'Persisted upload jobs must exist in localStorage');
+        const persisted = JSON.parse(rawPersisted) as UploadJobRecord[];
+        const persistedDone1 = persisted.find((j) => j.id === 'job-succeeded-1');
+        const persistedDone2 = persisted.find((j) => j.id === 'job-succeeded-2');
+        const persistedQueued = persisted.find((j) => j.id === 'job-queued-1');
+
+        assert.ok(persistedDone1 && persistedDone2 && persistedQueued, 'All job metadata must remain persisted');
+        assert.equal(persistedDone1.label, 'Completed Book 1');
+        assert.equal(persistedDone1.status, 'succeeded');
+        assert.equal(
+          persistedDone1.formParts?.find((p) => p.name === 'cover_image')?.bytesBase64,
+          undefined,
+          'Heavy bytesBase64 on completed succeeded job must be stripped from persisted localStorage',
+        );
+        assert.equal(
+          persistedDone2.formParts?.find((p) => p.name === 'cover_image')?.bytesBase64,
+          undefined,
+          'Heavy bytesBase64 on second completed succeeded job must be stripped from persisted localStorage',
+        );
+        assert.equal(
+          persistedQueued.formParts?.find((p) => p.name === 'cover_image')?.bytesBase64,
+          queuedBase64,
+          'Pending queued job must preserve its bytesBase64 payload in persisted localStorage',
+        );
+
+        uploadJobStore.resetMemoryOnlyForTests();
+        const reloadedPending = uploadJobStore.getPendingJobs();
+        assert.equal(reloadedPending.length, 1);
+        const reloadedForm = reconstructFormData(reloadedPending[0].formParts);
+        const reloadedCover = reloadedForm.get('cover_image');
+        assert.ok(reloadedCover instanceof Blob, 'Queued job cover_image must reconstruct as Blob after reload');
+        const reloadedBytes = Array.from(new Uint8Array(await reloadedCover.arrayBuffer()));
+        assert.deepEqual(reloadedBytes, expectedQueuedBytes);
+      },
+    },
+  ];
+
+  const regressionFailures: Array<{ name: string; error: unknown }> = [];
+  for (const tc of wave1RegressionTests) {
+    try {
+      await tc.run();
+    } catch (error: unknown) {
+      regressionFailures.push({ name: tc.name, error });
+    }
+  }
+  if (regressionFailures.length > 0) {
+    for (const failure of regressionFailures) {
+      console.error(`FAILED [${failure.name}]:`, failure.error);
+    }
+    throw new AggregateError(
+      regressionFailures.map((f) => f.error),
+      `${regressionFailures.length} regression test(s) failed`,
+    );
   }
 
   console.log('ALL_UPLOAD_JOB_MANAGER_AND_QUEUE_TESTS_PASSED');

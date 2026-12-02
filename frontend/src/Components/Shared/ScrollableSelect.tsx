@@ -307,6 +307,7 @@ export function ScrollableSelect({
         aria-controls={isOpen ? listboxId : undefined}
         aria-activedescendant={activeDescendantId}
         aria-label={ariaLabel}
+        aria-required={required || undefined}
         disabled={disabled}
         onClick={() => {
           if (isOpen) {
@@ -329,19 +330,6 @@ export function ScrollableSelect({
           aria-hidden="true"
         />
       </button>
-
-      {required && (
-        <input
-          type="text"
-          tabIndex={-1}
-          value={value}
-          onChange={() => {}}
-          required
-          disabled={disabled}
-          aria-hidden="true"
-          className="absolute inset-0 m-auto w-px h-px opacity-0 pointer-events-none"
-        />
-      )}
 
       {isOpen &&
         menuPosition &&

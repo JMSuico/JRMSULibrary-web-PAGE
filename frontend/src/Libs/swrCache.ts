@@ -16,6 +16,10 @@ const errorMap = new Map<string, Error | null>();
 const keyVersionMap = new Map<string, number>();
 const listenersMap = new Map<string, CacheListeners>();
 
+const bumpKeyVersion = (key: string): void => {
+  keyVersionMap.set(key, (keyVersionMap.get(key) ?? 0) + 1);
+};
+
 const getListeners = (key: string): CacheListeners => {
   let entry = listenersMap.get(key);
   if (!entry) {
@@ -101,6 +105,7 @@ export const setCacheEntry = <T>(
   data: T,
   persistStorage: boolean = false
 ): CacheEntry<T> => {
+  bumpKeyVersion(key);
   const entry: CacheEntry<T> = {
     data,
     updatedAt: Date.now(),
@@ -119,6 +124,8 @@ export const mutateCacheEntry = <T>(
   updater: T | ((prev: T | undefined) => T),
   persistStorage: boolean = false
 ): T => {
+  bumpKeyVersion(key);
+  inFlightMap.delete(key);
   const existing = getCacheEntry<T>(key, persistStorage);
   const nextData =
     typeof updater === 'function'
@@ -228,7 +235,7 @@ export const invalidateCacheByPrefix = (prefix: string): void => {
   const matchedKeys = collectMatchingKeys(prefix);
 
   matchedKeys.forEach((key) => {
-    keyVersionMap.set(key, (keyVersionMap.get(key) ?? 0) + 1);
+    bumpKeyVersion(key);
     memoryCache.delete(key);
     inFlightMap.delete(key);
     errorMap.delete(key);
@@ -246,7 +253,7 @@ export const revalidateCacheByPrefix = (prefix: string): void => {
   const matchedKeys = collectMatchingKeys(prefix);
 
   matchedKeys.forEach((key) => {
-    keyVersionMap.set(key, (keyVersionMap.get(key) ?? 0) + 1);
+    bumpKeyVersion(key);
     inFlightMap.delete(key);
     errorMap.delete(key);
 

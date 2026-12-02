@@ -52,6 +52,9 @@ const META_STORAGE_KEY = 'jrmsu_upload_job_meta_v1';
 const DB_NAME = 'jrmsu_admin_upload_jobs_v1';
 const STORE_NAME = 'jobs';
 const MAX_LOCALSTORAGE_BYTES = 2_500_000;
+const MAX_SUCCEEDED_RECORDS = 60;
+const IDB_OPEN_TIMEOUT_MS = 2500;
+const IDB_TX_TIMEOUT_MS = 3000;
 
 const inMemoryJobs = new Map<string, UploadJobRecord>();
 const pendingStatusSet = new Set<UploadJobStatus>(['queued', 'uploading', 'retrying']);
@@ -140,6 +143,10 @@ export const reconstructFormData = (parts: SerializedFormPart[] = []): FormData 
     }
     if (blob) {
       form.append(part.name, blob, part.fileName || 'upload.bin');
+    } else {
+      throw new Error(
+        `Upload attachment "${part.fileName || part.name}" could not be restored from local storage; please re-select the file and retry.`,
+      );
     }
   });
   return form;
@@ -188,21 +195,66 @@ const stripBlobsForJson = (job: UploadJobRecord, includeSmallBytes: boolean): Up
   ),
 });
 
+const stripSucceededPayloads = (job: UploadJobRecord): UploadJobRecord =>
+  job.status === 'succeeded' ? stripBlobsForJson(job, false) : job;
+
+const enforceSucceededRecordCap = (jobs: UploadJobRecord[]): UploadJobRecord[] => {
+  const succeeded = jobs
+    .filter((j) => j.status === 'succeeded')
+    .sort((a, b) => a.updatedAt - b.updatedAt || a.createdAt - b.createdAt);
+  if (succeeded.length <= MAX_SUCCEEDED_RECORDS) {
+    return jobs;
+  }
+  const evictIds = new Set(
+    succeeded.slice(0, succeeded.length - MAX_SUCCEEDED_RECORDS).map((j) => j.id),
+  );
+  evictIds.forEach((id) => inMemoryJobs.delete(id));
+  return jobs.filter((j) => !evictIds.has(j.id));
+};
+
 const writeLocalRecords = (jobs: UploadJobRecord[]): void => {
   const storage = getLocalStorage();
   if (!storage) return;
-  try {
-    const withBytes = JSON.stringify(jobs.map((j) => stripBlobsForJson(j, true)));
-    if (withBytes.length <= MAX_LOCALSTORAGE_BYTES) {
-      storage.setItem(META_STORAGE_KEY, withBytes);
-      return;
+
+  const normalized = enforceSucceededRecordCap(jobs).map((job) =>
+    job.status === 'succeeded' ? stripBlobsForJson(job, false) : stripBlobsForJson(job, true),
+  );
+
+  // Evict oldest terminal 'succeeded' records first, then oldest 'failed' records;
+  // NEVER strip bytesBase64 from pending ('queued' | 'uploading' | 'retrying') jobs.
+  let candidate = [...normalized];
+  let serialized = JSON.stringify(candidate);
+
+  if (serialized.length > MAX_LOCALSTORAGE_BYTES) {
+    const succeededByAge = candidate
+      .filter((j) => j.status === 'succeeded')
+      .sort((a, b) => a.updatedAt - b.updatedAt || a.createdAt - b.createdAt);
+    for (const oldSucceeded of succeededByAge) {
+      if (serialized.length <= MAX_LOCALSTORAGE_BYTES) break;
+      candidate = candidate.filter((j) => j.id !== oldSucceeded.id);
+      serialized = JSON.stringify(candidate);
     }
-    storage.setItem(META_STORAGE_KEY, JSON.stringify(jobs.map((j) => stripBlobsForJson(j, false))));
+  }
+
+  if (serialized.length > MAX_LOCALSTORAGE_BYTES) {
+    const failedByAge = candidate
+      .filter((j) => j.status === 'failed')
+      .sort((a, b) => a.updatedAt - b.updatedAt || a.createdAt - b.createdAt);
+    for (const oldFailed of failedByAge) {
+      if (serialized.length <= MAX_LOCALSTORAGE_BYTES) break;
+      candidate = candidate.filter((j) => j.id !== oldFailed.id);
+      serialized = JSON.stringify(candidate);
+    }
+  }
+
+  try {
+    storage.setItem(META_STORAGE_KEY, serialized);
   } catch {
     try {
-      storage.setItem(META_STORAGE_KEY, JSON.stringify(jobs.map((j) => stripBlobsForJson(j, false))));
+      const pendingOnly = candidate.filter((j) => pendingStatusSet.has(j.status));
+      storage.setItem(META_STORAGE_KEY, JSON.stringify(pendingOnly));
     } catch {
-      // Ignore quota exceeded
+      // Ignore quota exceeded without corrupting pending job blobs
     }
   }
 };
@@ -210,6 +262,31 @@ const writeLocalRecords = (jobs: UploadJobRecord[]): void => {
 const openIdb = async (): Promise<IDBDatabase | null> => {
   if (typeof indexedDB === 'undefined') return null;
   return await new Promise<IDBDatabase | null>((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (db: IDBDatabase | null): void => {
+      if (settled) {
+        if (db) {
+          try {
+            db.close();
+          } catch {
+            // Ignore close error after timeout
+          }
+        }
+        return;
+      }
+      settled = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      resolve(db);
+    };
+
+    timer = setTimeout(() => {
+      finish(null);
+    }, IDB_OPEN_TIMEOUT_MS);
+
     try {
       const request = indexedDB.open(DB_NAME, 1);
       request.onupgradeneeded = () => {
@@ -218,10 +295,46 @@ const openIdb = async (): Promise<IDBDatabase | null> => {
           db.createObjectStore(STORE_NAME, { keyPath: 'id' });
         }
       };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => resolve(null);
+      request.onsuccess = () => finish(request.result);
+      request.onerror = () => finish(null);
+      request.onblocked = () => finish(null);
     } catch {
-      resolve(null);
+      finish(null);
+    }
+  });
+};
+
+const removeJobAsync = async (id: string): Promise<void> => {
+  const db = await openIdb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      try {
+        db.close();
+      } catch {
+        // Ignore close error
+      }
+      resolve();
+    };
+
+    timer = setTimeout(finish, IDB_TX_TIMEOUT_MS);
+
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(id);
+      tx.oncomplete = finish;
+      tx.onerror = finish;
+      tx.onabort = finish;
+    } catch {
+      finish();
     }
   });
 };
@@ -230,7 +343,7 @@ const syncFromStorageIfNeeded = (): void => {
   if (inMemoryJobs.size > 0) return;
   const stored = readLocalRecords();
   stored.forEach((job) => {
-    inMemoryJobs.set(job.id, job);
+    inMemoryJobs.set(job.id, stripSucceededPayloads(job));
   });
 };
 
@@ -250,18 +363,29 @@ export const uploadJobStore = {
 
   putJob: (job: UploadJobRecord): UploadJobRecord => {
     syncFromStorageIfNeeded();
-    const cloned: UploadJobRecord = {
+    const clonedBase: UploadJobRecord = {
       ...job,
       revalidatePrefixes: [...job.revalidatePrefixes],
       formParts: job.formParts?.map((p) => ({ ...p })),
       meta: job.meta ? { ...job.meta } : undefined,
     };
+    const cloned = stripSucceededPayloads(clonedBase);
     inMemoryJobs.set(cloned.id, cloned);
-    writeLocalRecords(uploadJobStore.getJobs());
+    const trimmed = enforceSucceededRecordCap(uploadJobStore.getJobs());
+    writeLocalRecords(trimmed);
+    if (cloned.status === 'succeeded') {
+      void removeJobAsync(cloned.id);
+    }
     return cloned;
   },
 
   persistJobAsync: async (job: UploadJobRecord): Promise<UploadJobRecord> => {
+    if (job.status === 'succeeded') {
+      const saved = uploadJobStore.putJob(job);
+      await removeJobAsync(saved.id);
+      return saved;
+    }
+
     const persistedParts = job.formParts
       ? await Promise.all(job.formParts.map((part) => partToPersistable(part)))
       : undefined;
@@ -270,20 +394,33 @@ export const uploadJobStore = {
     const db = await openIdb();
     if (db) {
       await new Promise<void>((resolve) => {
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+
+        const finish = (): void => {
+          if (settled) return;
+          settled = true;
+          if (timer !== undefined) {
+            clearTimeout(timer);
+          }
+          try {
+            db.close();
+          } catch {
+            // Ignore close error
+          }
+          resolve();
+        };
+
+        timer = setTimeout(finish, IDB_TX_TIMEOUT_MS);
+
         try {
           const tx = db.transaction(STORE_NAME, 'readwrite');
           tx.objectStore(STORE_NAME).put(stripBlobsForJson(saved, true));
-          tx.oncomplete = () => {
-            db.close();
-            resolve();
-          };
-          tx.onerror = () => {
-            db.close();
-            resolve();
-          };
+          tx.oncomplete = finish;
+          tx.onerror = finish;
+          tx.onabort = finish;
         } catch {
-          db.close();
-          resolve();
+          finish();
         }
       });
     }
@@ -297,25 +434,47 @@ export const uploadJobStore = {
       return uploadJobStore.getJobs();
     }
     const idbJobs = await new Promise<UploadJobRecord[]>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      const finish = (jobs: UploadJobRecord[]): void => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) {
+          clearTimeout(timer);
+        }
+        try {
+          db.close();
+        } catch {
+          // Ignore close error
+        }
+        resolve(jobs);
+      };
+
+      timer = setTimeout(() => {
+        finish([]);
+      }, IDB_TX_TIMEOUT_MS);
+
       try {
         const tx = db.transaction(STORE_NAME, 'readonly');
         const req = tx.objectStore(STORE_NAME).getAll();
         req.onsuccess = () => {
           const result = Array.isArray(req.result) ? (req.result as UploadJobRecord[]) : [];
-          db.close();
-          resolve(result);
+          finish(result);
         };
-        req.onerror = () => {
-          db.close();
-          resolve([]);
-        };
+        req.onerror = () => finish([]);
+        tx.onerror = () => finish([]);
+        tx.onabort = () => finish([]);
       } catch {
-        db.close();
-        resolve([]);
+        finish([]);
       }
     });
 
-    idbJobs.forEach((idbJob) => {
+    idbJobs.forEach((rawIdbJob) => {
+      const idbJob = stripSucceededPayloads(rawIdbJob);
+      if (idbJob.status === 'succeeded') {
+        void removeJobAsync(idbJob.id);
+      }
       const local = inMemoryJobs.get(idbJob.id);
       if (!local || idbJob.updatedAt >= local.updatedAt) {
         inMemoryJobs.set(idbJob.id, idbJob);
@@ -331,17 +490,7 @@ export const uploadJobStore = {
     syncFromStorageIfNeeded();
     inMemoryJobs.delete(id);
     writeLocalRecords(uploadJobStore.getJobs());
-    void openIdb().then((db) => {
-      if (!db) return;
-      try {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).delete(id);
-        tx.oncomplete = () => db.close();
-        tx.onerror = () => db.close();
-      } catch {
-        db.close();
-      }
-    });
+    void removeJobAsync(id);
   },
 
   clearJobs: (): void => {

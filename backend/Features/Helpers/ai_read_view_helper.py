@@ -1146,6 +1146,20 @@ class AIReadViewHelper:
 
         return "General / E-Resources"
 
+    @staticmethod
+    def _get_non_deferred_attr(obj: Any, attr_name: str, default: Any = "") -> Any:
+        """Reads an attribute only if it is not deferred on a Django model instance."""
+        if obj is None:
+            return default
+        get_deferred = getattr(obj, "get_deferred_fields", None)
+        if callable(get_deferred):
+            try:
+                if attr_name in get_deferred():
+                    return default
+            except Exception:
+                pass
+        return getattr(obj, attr_name, default)
+
     @classmethod
     def _extract_relevant_fulltext_excerpts(
         cls,
@@ -1360,7 +1374,7 @@ class AIReadViewHelper:
             breadcrumb_l = cls._normalize_doc_text(breadcrumb)
             toc_l = cls._normalize_doc_text(toc_str)
             topics_l = cls._normalize_doc_text(topics_str)
-            full_text_str = str(getattr(f, "extracted_text", "") or "").strip()
+            full_text_str = str(cls._get_non_deferred_attr(f, "extracted_text", "") or "").strip()
             full_text_l = cls._normalize_doc_text(full_text_str)
 
             name_words = set(re.findall(r"[a-z0-9]+", name_l))
@@ -1489,7 +1503,7 @@ class AIReadViewHelper:
                     topics_str = topics_str[:297].rstrip() + "..."
                 entry_lines.append(f"  Key Topics / Concepts: {topics_str}")
 
-            full_text_str = str(getattr(f, "extracted_text", "") or "").strip()
+            full_text_str = str(cls._get_non_deferred_attr(f, "extracted_text", "") or "").strip()
             excerpt_str = cls._extract_relevant_fulltext_excerpts(
                 full_text_str, query_tokens=effective_tokens, max_chars=700
             )
@@ -1837,7 +1851,7 @@ class AIReadViewHelper:
                     return cand
 
         # Tier 3: First ~2,500 chars of extracted_text for explicit or multi-line author/publisher lines
-        raw_text = getattr(doc, "extracted_text", None)
+        raw_text = cls._get_non_deferred_attr(doc, "extracted_text", None)
         if isinstance(raw_text, str) and raw_text.strip():
             head_text = raw_text[:2500]
             head_lines = [ln.strip() for ln in head_text.splitlines() if ln.strip()]
@@ -1939,7 +1953,7 @@ class AIReadViewHelper:
                 if formatted:
                     return formatted
 
-        raw_text = getattr(doc, "extracted_text", None)
+        raw_text = cls._get_non_deferred_attr(doc, "extracted_text", None)
         if not isinstance(raw_text, str) or not raw_text.strip():
             return ""
 
@@ -2598,7 +2612,7 @@ class AIReadViewHelper:
                 getattr(r, "methodology", None)
                 or getattr(r, "methods", None)
             )
-            full_text = getattr(r, "extracted_text", None)
+            full_text = cls._get_non_deferred_attr(r, "extracted_text", None)
             if abstract or findings or methodology or full_text:
                 knowledge_refs.append(r)
 
@@ -2640,7 +2654,7 @@ class AIReadViewHelper:
             abstract_l = abstract_str.lower()
             findings_l = findings_str.lower()
             methodology_l = methodology_str.lower()
-            full_text_str = str(getattr(r, "extracted_text", "") or "").strip()
+            full_text_str = str(cls._get_non_deferred_attr(r, "extracted_text", "") or "").strip()
             full_text_l = full_text_str.lower()
 
             title_words = set(re.findall(r"[a-z0-9]+", title_l))
@@ -2720,7 +2734,7 @@ class AIReadViewHelper:
                     abstract = abstract[:447].rstrip() + "..."
                 entry_lines.append(f"  Abstract Summary: {abstract}")
 
-            full_text_str = str(getattr(r, "extracted_text", "") or "").strip()
+            full_text_str = str(cls._get_non_deferred_attr(r, "extracted_text", "") or "").strip()
             excerpt_str = cls._extract_relevant_fulltext_excerpts(
                 full_text_str, query_tokens=effective_tokens, max_chars=700
             )

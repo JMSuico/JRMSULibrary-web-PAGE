@@ -31,6 +31,78 @@ const isViewMode = (value: unknown): value is ViewMode =>
 const isString = (value: unknown): value is string =>
   typeof value === 'string';
 
+interface BookCoverPreviewProps {
+  coverImage: string | null | undefined;
+  title: string;
+}
+
+/**
+ * Renders a book cover thumbnail with fallback to the full image and a BookOpen placeholder.
+ * Resets error/fallback state whenever `coverImage` changes so updated covers never stay hidden.
+ */
+function BookCoverPreview({ coverImage, title }: BookCoverPreviewProps) {
+  const [useFullFallback, setUseFullFallback] = useState(false);
+  const [hasPermanentError, setHasPermanentError] = useState(false);
+
+  useEffect(() => {
+    setUseFullFallback(false);
+    setHasPermanentError(false);
+  }, [coverImage]);
+
+  const thumbnailUrl = getThumbnailUrl(coverImage);
+  const fullUrl = getImageUrl(coverImage);
+  const activeSrc = useFullFallback ? fullUrl : (thumbnailUrl || fullUrl);
+
+  return (
+    <div
+      style={{
+        height: 140,
+        background: 'var(--color-gray-100)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderTopLeftRadius: 12,
+        borderTopRightRadius: 12,
+        position: 'relative',
+      }}
+    >
+      <BookOpen size={40} color="var(--color-gray-400)" />
+      {activeSrc && !hasPermanentError && (
+        <img
+          key={activeSrc}
+          src={activeSrc}
+          alt={title}
+          loading="lazy"
+          decoding="async"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            objectFit: 'contain',
+            borderTopLeftRadius: 12,
+            borderTopRightRadius: 12,
+          }}
+          onLoad={(e) => {
+            e.currentTarget.style.display = '';
+            delete e.currentTarget.dataset.fallbackApplied;
+          }}
+          onError={(e) => {
+            const img = e.currentTarget;
+            if (!useFullFallback && fullUrl && fullUrl !== activeSrc) {
+              img.dataset.fallbackApplied = '1';
+              setUseFullFallback(true);
+              return;
+            }
+            img.style.display = 'none';
+            setHasPermanentError(true);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
 export function BooksManager() {
   const [selectedBatchId, setSelectedBatchId] = usePersistentState<number | null>(
     'admin:books:selectedBatchId',
@@ -145,6 +217,39 @@ export function BooksManager() {
 
   const isSavingBookRef = useRef<boolean>(false);
   const pendingScrollBookIdRef = useRef<number | null>(null);
+  const tempSeqRef = useRef<number>(0);
+  const activeObjectUrlsRef = useRef<Set<string>>(new Set());
+  const revokeTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+
+  const trackObjectUrl = (url: string): void => {
+    activeObjectUrlsRef.current.add(url);
+  };
+
+  const revokeObjectUrlNow = (url: string): void => {
+    if (activeObjectUrlsRef.current.delete(url)) {
+      URL.revokeObjectURL(url);
+    }
+  };
+
+  const scheduleObjectUrlRevoke = (url: string | null, delayMs: number = 1500): void => {
+    if (!url) return;
+    const timer = setTimeout(() => {
+      revokeTimersRef.current.delete(timer);
+      revokeObjectUrlNow(url);
+    }, delayMs);
+    revokeTimersRef.current.add(timer);
+  };
+
+  useEffect(() => {
+    const urls = activeObjectUrlsRef.current;
+    const timers = revokeTimersRef.current;
+    return () => {
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
+      urls.forEach((url) => URL.revokeObjectURL(url));
+      urls.clear();
+    };
+  }, []);
 
   const { markLocalSave, triggerSync } = useModalSafeCmsSync({
     isBusy: isBookFormOpen || isCreateBatchOpen || Boolean(editBatch) || Boolean(auditBatch) || isSavingBookRef.current,
@@ -344,111 +449,193 @@ export function BooksManager() {
     await triggerSync(editingBook?.id ?? null);
   };
 
-  const handleAddOrUpdateBook = async (data: FormData) => {
-    const activeBatch = currentBatchRef.current;
-    if (!activeBatch) return;
-    const targetEditingBook = editingBook;
-    isSavingBookRef.current = true;
-    captureNow(targetEditingBook?.id ?? null);
-
-    const rawTitle = String(data.get('title') ?? targetEditingBook?.title ?? 'Book').trim() || 'Book';
-    const rawAuthor = String(data.get('author') ?? targetEditingBook?.author ?? '');
-    const rawAccession = String(data.get('accession_number') ?? targetEditingBook?.accession_number ?? '');
-    const rawCategory = String(data.get('category') ?? targetEditingBook?.category ?? '');
-    const rawCover = data.get('cover_image');
-    const previewObjectUrl = rawCover instanceof File ? URL.createObjectURL(rawCover) : null;
-    const optimisticCover = previewObjectUrl ?? targetEditingBook?.cover_image ?? null;
-
-    const batchId = activeBatch.id;
-    const tempBookId = targetEditingBook
-      ? targetEditingBook.id
-      : -(Date.now() + Math.floor(Math.random() * 1000));
-
-    const optimisticBook: BatchBook = {
-      id: tempBookId,
-      title: rawTitle,
-      author: rawAuthor,
-      accession_number: rawAccession,
-      category: rawCategory,
-      cover_image: optimisticCover,
-      date_encoded: targetEditingBook?.date_encoded ?? new Date().toISOString(),
-    };
-
-    const latestBatch = currentBatchRef.current ?? activeBatch;
-    if (targetEditingBook) {
-      mutateCurrentBatch({
-        ...latestBatch,
-        books: (latestBatch.books || []).map((b) =>
-          b.id === targetEditingBook.id ? optimisticBook : b,
-        ),
-      });
-    } else {
-      const existingBooks = latestBatch.books || [];
-      mutateCurrentBatch({
-        ...latestBatch,
-        books: [...existingBooks, optimisticBook],
-        book_count: (latestBatch.book_count || existingBooks.length) + 1,
-      });
-    }
-
-    const endpoint = targetEditingBook
-      ? `/batches/${batchId}/books/${targetEditingBook.id}/`
-      : `/batches/${batchId}/books/`;
-    const method = targetEditingBook ? 'PATCH' : 'POST';
-
-    await enqueueUploadJob({
-      module: 'books',
-      endpoint,
-      method,
-      formData: data,
-      label: `book "${rawTitle}"`,
-      revalidatePrefixes: ['admin:batch', 'admin:batches', 'admin:dashboard', 'public:books'],
-      meta: { batchId, tempBookId, isEdit: Boolean(targetEditingBook) },
-      onSuccess: (result) => {
-        if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
-        const savedBook = result as BatchBook | null;
-        markLocalSave();
-        const curr = currentBatchRef.current;
-        if (curr && curr.id === batchId && savedBook && typeof savedBook.id === 'number') {
-          setLastAnchorId(savedBook.id);
-          pendingScrollBookIdRef.current = savedBook.id;
-          const prevBooks = curr.books || [];
-          const hasTarget = prevBooks.some((b) => b.id === tempBookId || b.id === savedBook.id);
-          const mergedBooks = hasTarget
-            ? prevBooks.map((b) => (b.id === tempBookId || b.id === savedBook.id ? savedBook : b))
-            : [...prevBooks, savedBook];
-          mutateCurrentBatch({
-            ...curr,
-            books: mergedBooks,
-            book_count: mergedBooks.length,
-          });
-        }
-        revalidateCacheByPrefix('admin:batch');
-        revalidateCacheByPrefix('admin:batches');
-        revalidateCacheByPrefix('admin:dashboard');
-      },
-      onError: () => {
-        if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
-        const curr = currentBatchRef.current;
-        if (curr && curr.id === batchId && !targetEditingBook) {
-          const remaining = (curr.books || []).filter((b) => b.id !== tempBookId);
-          mutateCurrentBatch({
-            ...curr,
-            books: remaining,
-            book_count: remaining.length,
-          });
-        }
-        void refetchCurrentBatch();
-      },
+  const rollbackOptimisticBook = (
+    targetBatchId: number,
+    targetTempBookId: number,
+    restoreBook?: BatchBook,
+  ): void => {
+    if (currentBatchRef.current?.id !== targetBatchId) return;
+    const countHolder: { value: number | null } = { value: null };
+    mutateCurrentBatch((prev) => {
+      const latest = prev ?? currentBatchRef.current;
+      if (!latest || latest.id !== targetBatchId) return prev ?? null;
+      const prevBooks = latest.books || [];
+      const nextBooks = restoreBook
+        ? prevBooks.map((b) => (b.id === targetTempBookId ? restoreBook : b))
+        : prevBooks.filter((b) => b.id !== targetTempBookId);
+      countHolder.value = nextBooks.length;
+      return {
+        ...latest,
+        books: nextBooks,
+        book_count: nextBooks.length,
+      };
     });
+    if (countHolder.value !== null && !restoreBook) {
+      const resolvedCount = countHolder.value;
+      mutateBatches((prev) =>
+        (prev ?? batchesRef.current).map((b) =>
+          b.id === targetBatchId ? { ...b, book_count: resolvedCount } : b,
+        ),
+      );
+    }
+  };
 
-    // Unlock and close modal immediately so user can upload/edit multiple books rapidly without blocking
-    isSavingBookRef.current = false;
-    setIsBookFormOpen(false);
-    setEditingBook(undefined);
+  const handleOpenEditBook = (book: BatchBook): void => {
+    if (book.id < 0) {
+      showToast('Book is still finishing upload; wait a moment before editing.', 'info');
+      return;
+    }
+    captureNow(book.id);
+    setLastAnchorId(book.id);
+    setEditingBook(book);
+    setIsBookFormOpen(true);
+  };
+
+  const handleAddOrUpdateBook = async (data: FormData) => {
+    if (isSavingBookRef.current) return;
+    isSavingBookRef.current = true;
+
+    let previewObjectUrl: string | null = null;
+    let activeBatchId: number | null = null;
+    let optimisticTempId: number | null = null;
+    let previousEditingBook: BatchBook | undefined;
+
+    try {
+      const activeBatch = currentBatchRef.current;
+      if (!activeBatch) return;
+
+      const targetEditingBook = editingBook;
+      if (targetEditingBook && targetEditingBook.id < 0) {
+        showToast('Book is still finishing upload; wait a moment before editing.', 'info');
+        return;
+      }
+
+      previousEditingBook = targetEditingBook;
+      captureNow(targetEditingBook?.id ?? null);
+
+      const rawTitle = String(data.get('title') ?? targetEditingBook?.title ?? 'Book').trim() || 'Book';
+      const rawAuthor = String(data.get('author') ?? targetEditingBook?.author ?? '');
+      const rawAccession = String(data.get('accession_number') ?? targetEditingBook?.accession_number ?? '');
+      const rawCategory = String(data.get('category') ?? targetEditingBook?.category ?? '');
+      const rawCover = data.get('cover_image');
+      if (rawCover instanceof File) {
+        previewObjectUrl = URL.createObjectURL(rawCover);
+        trackObjectUrl(previewObjectUrl);
+      }
+      const optimisticCover = previewObjectUrl ?? targetEditingBook?.cover_image ?? null;
+
+      const batchId = activeBatch.id;
+      activeBatchId = batchId;
+      tempSeqRef.current += 1;
+      const tempBookId = targetEditingBook
+        ? targetEditingBook.id
+        : -(Date.now() + tempSeqRef.current);
+      optimisticTempId = tempBookId;
+
+      const optimisticBook: BatchBook = {
+        id: tempBookId,
+        title: rawTitle,
+        author: rawAuthor,
+        accession_number: rawAccession,
+        category: rawCategory,
+        cover_image: optimisticCover,
+        date_encoded: targetEditingBook?.date_encoded ?? new Date().toISOString(),
+      };
+
+      mutateCurrentBatch((prev) => {
+        const latestBatch = prev ?? currentBatchRef.current ?? activeBatch;
+        if (targetEditingBook) {
+          return {
+            ...latestBatch,
+            books: (latestBatch.books || []).map((b) =>
+              b.id === targetEditingBook.id ? optimisticBook : b,
+            ),
+          };
+        }
+        const existingBooks = latestBatch.books || [];
+        return {
+          ...latestBatch,
+          books: [...existingBooks, optimisticBook],
+          book_count: (latestBatch.book_count || existingBooks.length) + 1,
+        };
+      });
+
+      const endpoint = targetEditingBook
+        ? `/batches/${batchId}/books/${targetEditingBook.id}/`
+        : `/batches/${batchId}/books/`;
+      const method = targetEditingBook ? 'PATCH' : 'POST';
+      const createdPreviewUrl = previewObjectUrl;
+
+      await enqueueUploadJob({
+        module: 'books',
+        endpoint,
+        method,
+        formData: data,
+        label: `book "${rawTitle}"`,
+        revalidatePrefixes: ['admin:batch:', 'admin:batches', 'admin:dashboard', 'public:books'],
+        meta: { batchId, tempBookId, isEdit: Boolean(targetEditingBook) },
+        onSuccess: (result) => {
+          const savedBook = result as BatchBook | null;
+          markLocalSave();
+          if (currentBatchRef.current?.id === batchId && savedBook && typeof savedBook.id === 'number') {
+            setLastAnchorId(savedBook.id);
+            pendingScrollBookIdRef.current = savedBook.id;
+            const countHolder: { value: number | null } = { value: null };
+            mutateCurrentBatch((prev) => {
+              const latest = prev ?? currentBatchRef.current;
+              if (!latest || latest.id !== batchId) return prev ?? null;
+              const prevBooks = latest.books || [];
+              const hasTarget = prevBooks.some((b) => b.id === tempBookId || b.id === savedBook.id);
+              const mergedBooks = hasTarget
+                ? prevBooks.map((b) => (b.id === tempBookId || b.id === savedBook.id ? savedBook : b))
+                : [...prevBooks, savedBook];
+              countHolder.value = mergedBooks.length;
+              return {
+                ...latest,
+                books: mergedBooks,
+                book_count: mergedBooks.length,
+              };
+            });
+            if (countHolder.value !== null) {
+              const resolvedCount = countHolder.value;
+              mutateBatches((prev) =>
+                (prev ?? batchesRef.current).map((b) =>
+                  b.id === batchId ? { ...b, book_count: resolvedCount } : b,
+                ),
+              );
+            }
+          }
+          scheduleObjectUrlRevoke(createdPreviewUrl, 1500);
+        },
+        onError: () => {
+          rollbackOptimisticBook(batchId, tempBookId, targetEditingBook);
+          scheduleObjectUrlRevoke(createdPreviewUrl, 1500);
+          void refetchCurrentBatch();
+        },
+      });
+
+      // Close modal immediately after enqueueing so user can upload/edit multiple books rapidly
+      setIsBookFormOpen(false);
+      setEditingBook(undefined);
+    } catch (error: unknown) {
+      if (previewObjectUrl) {
+        revokeObjectUrlNow(previewObjectUrl);
+      }
+      if (activeBatchId !== null && optimisticTempId !== null) {
+        rollbackOptimisticBook(activeBatchId, optimisticTempId, previousEditingBook);
+      }
+      const msg = error instanceof Error ? error.message : 'Failed to queue book upload';
+      showToast(msg, 'error');
+    } finally {
+      isSavingBookRef.current = false;
+    }
   };
 
   const handleDeleteBook = (bookId: number) => {
+    if (bookId < 0) {
+      showToast('Book is still finishing upload; wait a moment before deleting.', 'info');
+      return;
+    }
     const activeBatch = currentBatchRef.current;
     if (!activeBatch) return;
     const bookToDelete = activeBatch.books?.find((b) => b.id === bookId);
@@ -499,17 +686,26 @@ export function BooksManager() {
   const handleBulkDeleteBooks = () => {
     const activeBatch = currentBatchRef.current;
     if (!activeBatch || selectedBookIds.size === 0) return;
-    const idsToDelete = Array.from<number>(selectedBookIds);
+    const idsToDelete = Array.from<number>(selectedBookIds).filter((id) => id >= 0);
+    if (idsToDelete.length === 0) {
+      showToast('Selected books are still finishing upload; wait a moment before deleting.', 'info');
+      return;
+    }
+    const deleteIdSet = new Set(idsToDelete);
     const count = idsToDelete.length;
-    const booksToDelete = activeBatch.books?.filter((b) => selectedBookIds.has(b.id)) || [];
+    const booksToDelete = activeBatch.books?.filter((b) => deleteIdSet.has(b.id)) || [];
 
     // Optimistically remove immediately
     mutateCurrentBatch({
       ...activeBatch,
-      books: (activeBatch.books || []).filter((b) => !selectedBookIds.has(b.id)),
+      books: (activeBatch.books || []).filter((b) => !deleteIdSet.has(b.id)),
       book_count: Math.max(0, (activeBatch.book_count || 0) - count),
     });
-    setSelectedBookIds(new Set());
+    setSelectedBookIds((prev) => {
+      const next = new Set(prev);
+      idsToDelete.forEach((id) => next.delete(id));
+      return next;
+    });
 
     triggerDelete(
       `${count} selected book(s)`,
@@ -921,12 +1117,7 @@ export function BooksManager() {
                           <div className="admin-table__actions">
                             <button
                               className="admin-btn admin-btn--icon"
-                              onClick={() => {
-                                captureNow(book.id);
-                                setLastAnchorId(book.id);
-                                setEditingBook(book);
-                                setIsBookFormOpen(true);
-                              }}
+                              onClick={() => handleOpenEditBook(book)}
                             >
                               <Pencil size={15} />
                             </button>
@@ -983,10 +1174,7 @@ export function BooksManager() {
                               <button
                                 className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 flex items-center gap-2 cursor-pointer border-none bg-transparent"
                                 onClick={() => {
-                                  captureNow(book.id);
-                                  setLastAnchorId(book.id);
-                                  setEditingBook(book);
-                                  setIsBookFormOpen(true);
+                                  handleOpenEditBook(book);
                                   setActiveBookDropdown(null);
                                 }}
                               >
@@ -1004,28 +1192,10 @@ export function BooksManager() {
                       </div>
                     </div>
 
-                    <div style={{ height: 140, background: 'var(--color-gray-100)', display: 'flex', alignItems: 'center', justifyContent: 'center', borderTopLeftRadius: 12, borderTopRightRadius: 12, position: 'relative' }}>
-                      <BookOpen size={40} color="var(--color-gray-400)" />
-                      {book.cover_image && (
-                        <img
-                          src={getThumbnailUrl(book.cover_image)}
-                          alt={book.title}
-                          loading="lazy"
-                          decoding="async"
-                          style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', borderTopLeftRadius: 12, borderTopRightRadius: 12 }}
-                          onError={(e) => {
-                            const img = e.currentTarget;
-                            const fallbackUrl = getImageUrl(book.cover_image);
-                            if (img.dataset.fallbackApplied !== '1' && fallbackUrl) {
-                              img.dataset.fallbackApplied = '1';
-                              img.src = fallbackUrl;
-                            } else {
-                              img.style.display = 'none';
-                            }
-                          }}
-                        />
-                      )}
-                    </div>
+                    <BookCoverPreview
+                      coverImage={book.cover_image}
+                      title={book.title}
+                    />
                     <div className="admin-grid-card__body">
                       <div className="admin-grid-card__title">{book.title}</div>
                       <div className="admin-grid-card__meta">{book.author}</div>

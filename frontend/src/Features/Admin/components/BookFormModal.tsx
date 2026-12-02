@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { getImageUrl } from '@/src/Libs/apiClient';
+import { getImageUrl, getThumbnailUrl } from '@/src/Libs/apiClient';
 import { compressUploadImageIfNeeded } from '@/src/Libs/imageUploadCompression';
 import { createPortal } from 'react-dom';
 import { X, Pencil, Trash2, Plus } from 'lucide-react';
@@ -37,6 +37,7 @@ export function BookFormModal({
   const [accessionNumber, setAccessionNumber] = useState('');
   const [category, setCategory] = useState('');
   const [coverImage, setCoverImage] = useState<File | null>(null);
+  const [coverPreviewUrl, setCoverPreviewUrl] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
   const [newCategory, setNewCategory] = useState('');
@@ -118,8 +119,21 @@ export function BookFormModal({
   useEffect(() => {
     if (isOpen && !category && categories.length > 0) {
       setCategory(categories[0].name);
+      setCategoryError('');
     }
   }, [isOpen, category, categories]);
+
+  useEffect(() => {
+    if (!coverImage) {
+      setCoverPreviewUrl(null);
+      return;
+    }
+    const objectUrl = URL.createObjectURL(coverImage);
+    setCoverPreviewUrl(objectUrl);
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+  }, [coverImage]);
 
   const handleAddCategory = async () => {
     const trimmed = newCategory.trim();
@@ -228,19 +242,38 @@ export function BookFormModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaving) return;
+
+    const trimmedTitle = title.trim();
+    const trimmedAuthor = author.trim();
+    const trimmedAccession = accessionNumber.trim();
+    const trimmedCategory = category.trim();
+
+    if (!trimmedTitle || !trimmedAuthor || !trimmedAccession) {
+      showToast('Please fill in book title, author, and accession number.', 'error');
+      return;
+    }
+
+    if (!trimmedCategory) {
+      const msg = categoriesLoading
+        ? 'Categories are still loading. Please wait a moment.'
+        : 'Please select or add a category.';
+      setCategoryError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+
     const sessionId = submitSessionRef.current;
     setIsSaving(true);
-
-    const formData = new FormData();
-    formData.append('title', title);
-    formData.append('author', author);
-    formData.append('accession_number', accessionNumber);
-    formData.append('category', category);
-    if (coverImage) {
-      const preparedCover = await compressUploadImageIfNeeded(coverImage);
-      formData.append('cover_image', preparedCover);
-    }
     try {
+      const formData = new FormData();
+      formData.append('title', title);
+      formData.append('author', author);
+      formData.append('accession_number', accessionNumber);
+      formData.append('category', category);
+      if (coverImage) {
+        const preparedCover = await compressUploadImageIfNeeded(coverImage);
+        formData.append('cover_image', preparedCover);
+      }
       await onSubmit(formData);
     } finally {
       if (submitSessionRef.current === sessionId) {
@@ -308,56 +341,61 @@ export function BookFormModal({
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Category</label>
                 {!isAddingCategory ? (
-                  <div className="flex items-center gap-2">
-                    <ScrollableSelect
-                      value={category}
-                      options={categoryOptions}
-                      onChange={(nextCategory) => {
-                        setCategory(nextCategory);
-                        setCategoryError('');
-                      }}
-                      placeholder={categoriesLoading ? 'Loading categories...' : 'No categories available'}
-                      required
-                      ariaLabel="Category"
-                      className="flex-1 min-w-0"
-                      menuMaxHeightClass="max-h-48"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleOpenEditCategory}
-                      disabled={!selectedCat || isCategoryMutating}
-                      title="Edit selected category"
-                      aria-label="Edit selected category"
-                      className="p-2 border border-gray-300 rounded-md text-gray-600 hover:text-blue-600 hover:bg-blue-50 hover:border-blue-300 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
-                    >
-                      <Pencil size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (selectedCat && !isCategoryMutating) {
-                          setDeletingCategory(selectedCat);
-                        }
-                      }}
-                      disabled={!selectedCat || isCategoryMutating}
-                      title="Delete selected category"
-                      aria-label="Delete selected category"
-                      className="p-2 border border-gray-300 rounded-md text-gray-600 hover:text-red-600 hover:bg-red-50 hover:border-red-300 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsAddingCategory(true);
-                        setCategoryError('');
-                      }}
-                      disabled={isCategoryMutating}
-                      className="inline-flex items-center gap-1 px-3 py-2 bg-gray-100 text-gray-700 text-sm font-medium rounded-md hover:bg-gray-200 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap transition-colors cursor-pointer shrink-0"
-                    >
-                      <Plus size={15} />
-                      Add
-                    </button>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <ScrollableSelect
+                        value={category}
+                        options={categoryOptions}
+                        onChange={(nextCategory) => {
+                          setCategory(nextCategory);
+                          setCategoryError('');
+                        }}
+                        placeholder={categoriesLoading ? 'Loading categories...' : 'No categories available'}
+                        required
+                        ariaLabel="Category"
+                        className="flex-1 min-w-0"
+                        menuMaxHeightClass="max-h-48"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleOpenEditCategory}
+                        disabled={!selectedCat || isCategoryMutating}
+                        title="Edit selected category"
+                        aria-label="Edit selected category"
+                        className="p-2 border border-gray-300 rounded-md text-gray-600 hover:text-blue-600 hover:bg-blue-50 hover:border-blue-300 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
+                      >
+                        <Pencil size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (selectedCat && !isCategoryMutating) {
+                            setDeletingCategory(selectedCat);
+                          }
+                        }}
+                        disabled={!selectedCat || isCategoryMutating}
+                        title="Delete selected category"
+                        aria-label="Delete selected category"
+                        className="p-2 border border-gray-300 rounded-md text-gray-600 hover:text-red-600 hover:bg-red-50 hover:border-red-300 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsAddingCategory(true);
+                          setCategoryError('');
+                        }}
+                        disabled={isCategoryMutating}
+                        className="inline-flex items-center gap-1 px-3 py-2 bg-gray-100 text-gray-700 text-sm font-medium rounded-md hover:bg-gray-200 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap transition-colors cursor-pointer shrink-0"
+                      >
+                        <Plus size={15} />
+                        Add
+                      </button>
+                    </div>
+                    {categoryError && (
+                      <p className="text-xs text-red-600 font-medium">{categoryError}</p>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-1.5">
@@ -416,11 +454,26 @@ export function BookFormModal({
                 {initialData && initialData.cover_image && !coverImage && (
                   <div className="mb-3 flex items-center gap-3 p-2 border border-gray-200 rounded-md">
                     <img
-                      src={getImageUrl(initialData.cover_image)}
+                      key={initialData.cover_image}
+                      src={getThumbnailUrl(initialData.cover_image)}
                       alt="Current cover"
                       className="w-10 h-14 object-cover rounded"
+                      onLoad={(e) => {
+                        e.currentTarget.style.display = '';
+                      }}
                       onError={(e) => {
-                        e.currentTarget.style.display = 'none';
+                        const img = e.currentTarget;
+                        const fullUrl = getImageUrl(initialData.cover_image);
+                        if (
+                          !img.dataset.fallbackApplied &&
+                          fullUrl &&
+                          getThumbnailUrl(initialData.cover_image) !== fullUrl
+                        ) {
+                          img.dataset.fallbackApplied = 'true';
+                          img.src = fullUrl;
+                          return;
+                        }
+                        img.style.display = 'none';
                       }}
                     />
                     <span className="text-sm text-gray-600">Current cover image</span>
@@ -436,9 +489,25 @@ export function BookFormModal({
                   subLabel="PNG, JPG up to 5MB"
                 />
                 {coverImage && (
-                  <p className="text-sm font-medium text-green-600 mt-2">
-                    Selected: {coverImage.name}
-                  </p>
+                  <div className="mt-3 flex items-center gap-3 p-2 border border-green-200 bg-green-50/50 rounded-md">
+                    {coverPreviewUrl && (
+                      <img
+                        key={coverPreviewUrl}
+                        src={coverPreviewUrl}
+                        alt="Selected cover preview"
+                        className="w-10 h-14 object-cover rounded shrink-0"
+                        onLoad={(e) => {
+                          e.currentTarget.style.display = '';
+                        }}
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                      />
+                    )}
+                    <p className="text-sm font-medium text-green-700 truncate m-0">
+                      Selected: {coverImage.name}
+                    </p>
+                  </div>
                 )}
               </div>
 

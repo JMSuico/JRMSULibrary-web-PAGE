@@ -39,7 +39,10 @@ class TestHealthEndpointAndService(TestCase):
         service = HealthService(repo=repo)
         payload = service.get_readiness_status()
 
-        self.assertEqual(payload, {"status": "unhealthy", "database": "error"})
+        self.assertEqual(payload["status"], "unhealthy")
+        self.assertEqual(payload["database"], "error")
+        self.assertIn(payload.get("cache"), ("ok", "degraded"))
+        self.assertNotIn("password", str(payload))
 
     def test_health_api_returns_200_when_db_ok_and_503_when_db_fails(self):
         client = APIClient()

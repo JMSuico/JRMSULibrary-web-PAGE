@@ -3,6 +3,7 @@
 
 from typing import List, Optional, Any
 from django.db import transaction
+from django.db.models import Count
 from Features.Data.Models import AcquisitionBatch, BatchHistory
 from Features.Repositories.Interfaces.batch_repository_interface import IBatchRepository
 
@@ -14,8 +15,13 @@ class BatchRepository(IBatchRepository):
         AcquisitionBatch.objects.select_for_update().filter(is_display_batch=True).update(is_display_batch=False)
 
     def get_all_batches(self) -> List[Any]:
-        # Optimize N+1 Query: prefetch 'books' reverse relation so serializers don't hit the DB in loops
-        return list(AcquisitionBatch.objects.prefetch_related('books').all())
+        # Optimize N+1 Query: annotate book_count and prefetch 'books' reverse relation
+        return list(
+            AcquisitionBatch.objects
+            .annotate(annotated_book_count=Count('books', distinct=True))
+            .prefetch_related('books')
+            .all()
+        )
 
     def get_batch_by_id(self, batch_id: int) -> Optional[Any]:
         try:

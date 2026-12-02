@@ -349,11 +349,11 @@ CANONICAL_CITIZENS_CHARTER: Tuple[Dict[str, Any], ...] = (
         ),
         "steps": (
             "01: Select book(s) using OPAC — 10 min",
-            "02: Present ID and selected materials (ILS barcode scan & receipt) — 5 min",
+            "02: Present ID and selected materials (ILS verification & receipt) — 5 min",
             "03: Receive borrowed materials — 3 min",
             "04: Accomplish feedback form — 5 min",
         ),
-        "keywords": ("borrow", "borrowing", "automated", "osas", "edp", "registrar", "circulation", "ils", "barcode"),
+        "keywords": ("borrow", "borrowing", "automated", "osas", "edp", "registrar", "circulation", "ils"),
     },
     {
         "id": "borrowing-manual",
@@ -388,7 +388,7 @@ CANONICAL_CITIZENS_CHARTER: Tuple[Dict[str, Any], ...] = (
             "For Overdue: Official Receipt (OR) from Cashier",
         ),
         "steps": (
-            "01: Present borrowed materials to circulation (ILS barcode scan) — 3 min",
+            "01: Present borrowed materials to circulation (ILS return recording) — 3 min",
             "02: For Overdue: Pay PHP 10/hr at Cashier and present Official Receipt (OR) — 15 min",
             "03: Accomplish feedback form — 5 min",
         ),
@@ -425,13 +425,13 @@ CANONICAL_CITIZENS_CHARTER: Tuple[Dict[str, Any], ...] = (
             "External: Referral Letter",
         ),
         "steps": (
-            "01: Present ID for logbook and swipe at barcode reader — 3 min",
+            "01: Present ID for logbook and manually input username and password on the 1st Floor log-in/log-out system — 3 min",
             "02: First-time: get username and password (30 hrs/semester allowance) — 5 min",
-            "03: Proceed to workstation — 3 min",
-            "04: Log out account and organize workstation — 3 min",
+            "03: Proceed to workstation (students, guests, and visitors can request to use computers at the Computer Workstations) — 3 min",
+            "04: Manually log out account and organize workstation — 3 min",
             "05: Accomplish feedback form — 5 min",
         ),
-        "keywords": ("e-library", "elibrary", "e library", "semester", "30 hrs", "barcode", "logbook", "alumni", "referral letter", "credentials", "quota"),
+        "keywords": ("e-library", "elibrary", "e library", "semester", "30 hrs", "username", "password", "login", "logout", "time in", "time out", "logbook", "alumni", "referral letter", "credentials", "quota"),
     },
     {
         "id": "clearance-manual",
@@ -798,7 +798,8 @@ def _format_services_charter_response(norm: str, live: Dict[str, Any]) -> str:
         "JRMSU Katipunan Campus Library — Citizens Charter & Service Workflows (/services):\n\n"
         + "\n\n".join(blocks)
         + "\n\nNote: Overdue books incur PHP 10/hr (paid at Cashier with Official Receipt / OR). "
-        "E-Library accounts include 30 hrs/semester after logbook & barcode swipe. "
+        "Library log-in/log-out and E-Library accounts (30 hrs/semester) use manual username and password input ONLY on the 1st Floor log-in/log-out system (that existing library login/logout system is separate from this web portal showcasing exclusive Katipunan books, references, and Rizal AI). "
+        "Students can print at the library printer (printing fee depends on the staff), students/guests/visitors can connect to 2 free Wi-Fi networks in the library, and students/guests/visitors can request to use computers at the Computer Workstations. "
         "Student online clearance is processed via jrmsu-arms.online."
     )
 
