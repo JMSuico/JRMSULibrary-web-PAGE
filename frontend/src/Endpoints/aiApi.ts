@@ -92,6 +92,42 @@ export interface AIProviderStatus {
   strategy_approach?: string;
 }
 
+export interface DraftReplyPayload {
+  sender_name?: string;
+  sender_email?: string;
+  subject?: string;
+  message_text?: string;
+  inquiry_type?: string;
+}
+
+export interface DraftReplyOptions {
+  signal?: AbortSignal;
+  idempotencyKey?: string;
+}
+
+function fnv1a32(input: string, seed = 0x811c9dc5): string {
+  let hash = seed >>> 0;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
+function buildDraftReplyIdempotencyKey(data: DraftReplyPayload): string {
+  const normalized = [
+    (data.sender_name ?? '').trim().toLowerCase(),
+    (data.sender_email ?? '').trim().toLowerCase(),
+    (data.subject ?? '').trim(),
+    (data.message_text ?? '').trim(),
+    (data.inquiry_type ?? '').trim().toLowerCase(),
+  ].join('\u001f');
+
+  const primary = fnv1a32(normalized, 0x811c9dc5);
+  const secondary = fnv1a32(`${normalized.length}:${normalized}`, 0x9e3779b1);
+  return `draft-${primary}${secondary}`;
+}
+
 function getSeenAnswers(): string[] {
   const cacheStr = localStorage.getItem('ai_seen_answers');
   const cacheDate = localStorage.getItem('ai_seen_date');
@@ -162,16 +198,20 @@ export const aiApi = {
   /**
    * Auto-draft a contextual email reply using AI (Staff only)
    */
-  draftReply: async (data: {
-    sender_name?: string;
-    sender_email?: string;
-    subject?: string;
-    message_text?: string;
-    inquiry_type?: string;
-  }): Promise<{ draft: string }> => {
+  draftReply: async (
+    data: DraftReplyPayload,
+    options?: DraftReplyOptions,
+  ): Promise<{ draft: string }> => {
+    const resolvedKey =
+      options?.idempotencyKey && options.idempotencyKey.trim()
+        ? options.idempotencyKey.trim()
+        : buildDraftReplyIdempotencyKey(data);
+
     return apiClient('/ai/draft-reply/', {
       method: 'POST',
       body: JSON.stringify(data),
+      signal: options?.signal,
+      idempotencyKey: resolvedKey,
     });
   },
 

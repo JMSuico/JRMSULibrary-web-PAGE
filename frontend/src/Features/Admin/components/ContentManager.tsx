@@ -18,7 +18,8 @@ import { DragDropFileUpload } from '@/src/Components/Shared/DragDropFileUpload';
 import { BlockTextEditor } from '@/src/Components/Shared/BlockTextEditor';
 import { Pagination } from '@/src/Components/Shared/Pagination';
 import { PAGE_SIZE_OPTIONS } from '@/src/Hooks/usePagination';
-import { processInChunks } from '@/src/Libs/chunkUtils';
+import { bulkApi } from '@/src/Endpoints/bulkApi';
+import { dedupById, processInChunks } from '@/src/Libs/chunkUtils';
 import { ResearchReferencesManager } from './ResearchReferencesManager';
 import { PersonnelManager } from './PersonnelManager';
 import { getImageUrl } from '@/src/Libs/apiClient';
@@ -321,38 +322,52 @@ export function ContentManager() {
   const handleBulkDeleteLinks = () => {
     if (selectedLinkIds.size === 0) return;
     const idsToDelete = Array.from<number>(selectedLinkIds);
+    const deleteIdSet = new Set(idsToDelete);
     const count = idsToDelete.length;
-    const linksToDelete = bundleRef.current.links.filter((l) => selectedLinkIds.has(l.id));
+    const linksToDelete = bundleRef.current.links.filter((l) => deleteIdSet.has(l.id));
 
     captureNow(null);
-    mutate({ ...bundleRef.current, links: bundleRef.current.links.filter((l) => !selectedLinkIds.has(l.id)) });
+    mutate({ ...bundleRef.current, links: bundleRef.current.links.filter((l) => !deleteIdSet.has(l.id)) });
     setSelectedLinkIds(new Set());
 
     triggerDelete(
       `${count} selected link(s)`,
       async () => {
         setIsRemoving(true);
-        const toastId = showToast(`${count} removing processing.`, 'loading');
+        const toastId = showToast(`Removing ${count} link(s)...`, 'loading');
         try {
-          await processInChunks(
-            idsToDelete,
-            10,
-            (id: number) => cmsApi.deleteLink(id),
-            () => {},
-          );
+          const res = await bulkApi.delete('CMS_LINK', idsToDelete);
           markLocalSave();
           revalidateCacheByPrefix('admin:content');
-          showToast(`Removed ${count} links successfully`, 'success');
+          revalidateCacheByPrefix('admin:recycle-bin');
+          revalidateCacheByPrefix('public:content');
+          const deletedCount = res?.deleted_count ?? count;
+          const errorCount = res?.error_count ?? 0;
+          if (errorCount > 0) {
+            await refetch();
+            showToast(
+              `Removed ${deletedCount} link(s) to Recycle Bin; ${errorCount} failed`,
+              deletedCount > 0 ? 'warning' : 'error',
+            );
+          } else {
+            showToast(`Removed ${deletedCount} link(s) to Recycle Bin`, 'success');
+          }
         } catch {
-          mutate({ ...bundleRef.current, links: [...bundleRef.current.links, ...linksToDelete] });
-          showToast('Failed to remove some links', 'error');
+          mutate({
+            ...bundleRef.current,
+            links: dedupById([...bundleRef.current.links, ...linksToDelete]),
+          });
+          showToast('Failed to remove selected links', 'error');
         } finally {
           setIsRemoving(false);
           removeToast(toastId);
         }
       },
       () => {
-        mutate({ ...bundleRef.current, links: [...bundleRef.current.links, ...linksToDelete] });
+        mutate({
+          ...bundleRef.current,
+          links: dedupById([...bundleRef.current.links, ...linksToDelete]),
+        });
         showToast('Bulk link restoration undone', 'success');
       },
     );
@@ -685,6 +700,8 @@ export function ContentManager() {
 
           {activeTab === 'links' && (() => {
             const currentLinks = linksPagination.paginatedItems;
+            const allLinksSelected =
+              sortedLinks.length > 0 && sortedLinks.every((l) => selectedLinkIds.has(l.id));
 
             return (
               <div>
@@ -709,15 +726,17 @@ export function ContentManager() {
                     <button
                       className="admin-btn admin-btn--secondary text-sm w-full sm:w-auto"
                       onClick={() => {
-                        if (selectedLinkIds.size > 0) {
+                        if (allLinksSelected || (selectedLinkIds.size > 0 && sortedLinks.length === 0)) {
                           setSelectedLinkIds(new Set());
                         } else {
-                          setSelectedLinkIds(new Set(currentLinks.map((l) => l.id)));
+                          setSelectedLinkIds(new Set(sortedLinks.map((l) => l.id)));
                         }
                       }}
-                      disabled={isRemoving}
+                      disabled={isRemoving || (sortedLinks.length === 0 && selectedLinkIds.size === 0)}
                     >
-                      {selectedLinkIds.size > 0 ? 'Unselect All' : 'Select All'}
+                      {allLinksSelected || (selectedLinkIds.size > 0 && sortedLinks.length === 0)
+                        ? 'Unselect All'
+                        : `Select All (${sortedLinks.length})`}
                     </button>
                     {selectedLinkIds.size > 0 && (
                       <button

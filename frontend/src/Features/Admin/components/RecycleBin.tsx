@@ -23,7 +23,28 @@ const MODULE_FILTER_OPTIONS: ScrollableSelectOption[] = [
   { value: 'ERESOURCE_DEPT', label: 'E-Resource Departments' },
   { value: 'ERESOURCE_FILE', label: 'E-Resource Files' },
   { value: 'REPORT', label: 'Generated Reports' },
+  { value: 'CONTACT_MSG', label: 'Contact Messages' },
 ];
+
+interface BulkActionResponse {
+  deleted_count?: number;
+  restored_count?: number;
+  error_count?: number;
+  errors?: string[];
+}
+
+const parseBulkActionResponse = (value: unknown): BulkActionResponse | undefined => {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  return {
+    deleted_count: typeof record.deleted_count === 'number' ? record.deleted_count : undefined,
+    restored_count: typeof record.restored_count === 'number' ? record.restored_count : undefined,
+    error_count: typeof record.error_count === 'number' ? record.error_count : undefined,
+    errors: Array.isArray(record.errors)
+      ? record.errors.filter((item): item is string => typeof item === 'string')
+      : undefined,
+  };
+};
 
 export function RecycleBin() {
   const [searchQuery, setSearchQuery] = usePersistentState<string>('admin:recycle:search', '', {
@@ -123,11 +144,19 @@ export function RecycleBin() {
     setPage(1);
   }, [debouncedSearch, moduleFilter, setPage]);
 
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const allPageSelected =
+    paginatedItems.length > 0 && paginatedItems.every((item) => selectedIdSet.has(item.id));
+  const allFilteredSelected =
+    filteredItems.length > 0 && filteredItems.every((item) => selectedIdSet.has(item.id));
+
   const handleSelectAll = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const pageIds = paginatedItems.map((item) => item.id);
     if (e.target.checked) {
-      setSelectedIds(paginatedItems.map((item) => item.id));
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
     } else {
-      setSelectedIds([]);
+      const pageIdSet = new Set(pageIds);
+      setSelectedIds((prev) => prev.filter((id) => !pageIdSet.has(id)));
     }
   };
 
@@ -140,21 +169,33 @@ export function RecycleBin() {
   const handleBulkRestore = async () => {
     if (selectedIds.length === 0) return;
     captureNow();
-    const count = selectedIds.length;
+    const idsSnapshot = [...selectedIds];
+    const idSet = new Set(idsSnapshot);
+    const count = idsSnapshot.length;
     const toastId = `recycle-bulk-restore-${Date.now()}`;
     upsertToast(toastId, `Restoring ${count} item(s)...`, 'loading');
     try {
       setIsRemoving(true);
-      mutateItems(itemsRef.current.filter((i) => !selectedIds.includes(i.id)));
-      await bulkApi.restore(selectedIds);
+      mutateItems(itemsRef.current.filter((i) => !idSet.has(i.id)));
+      const rawRes: unknown = await bulkApi.restore(idsSnapshot);
+      const res = parseBulkActionResponse(rawRes);
       markLocalSave();
+      revalidateCacheByPrefix('admin:recycle-bin');
       revalidateCacheByPrefix('admin:');
-      updateToast(toastId, { message: `${count} items queued for restoration`, type: 'success' });
+      const restoredCount = res?.restored_count ?? count;
+      const errorCount = res?.error_count ?? 0;
+      updateToast(toastId, {
+        message:
+          errorCount > 0
+            ? `Restored ${restoredCount} item(s); ${errorCount} failed`
+            : `Restored ${restoredCount} item(s) successfully`,
+        type: errorCount > 0 ? (restoredCount > 0 ? 'warning' : 'error') : 'success',
+      });
       setSelectedIds([]);
       await fetchItems();
       scheduleDoubleRafRestore(null);
     } catch {
-      updateToast(toastId, { message: 'Failed to queue restoration', type: 'error' });
+      updateToast(toastId, { message: 'Failed to restore selected items', type: 'error' });
       await fetchItems();
       scheduleDoubleRafRestore(null);
     } finally {
@@ -166,6 +207,7 @@ export function RecycleBin() {
     if (selectedIds.length === 0) return;
     captureNow();
     const idsSnapshot = [...selectedIds];
+    const idSet = new Set(idsSnapshot);
     setConfirmModal({
       isOpen: true,
       title: 'Delete Permanently',
@@ -177,16 +219,26 @@ export function RecycleBin() {
         upsertToast(toastId, `Deleting ${count} item(s) permanently...`, 'loading');
         try {
           setIsRemoving(true);
-          mutateItems(itemsRef.current.filter((i) => !idsSnapshot.includes(i.id)));
-          await bulkApi.hardDelete(idsSnapshot);
+          mutateItems(itemsRef.current.filter((i) => !idSet.has(i.id)));
+          const rawRes: unknown = await bulkApi.hardDelete(idsSnapshot);
+          const res = parseBulkActionResponse(rawRes);
           markLocalSave();
           revalidateCacheByPrefix('admin:recycle-bin');
-          updateToast(toastId, { message: `${count} items queued for permanent deletion`, type: 'success' });
+          revalidateCacheByPrefix('admin:');
+          const deletedCount = res?.deleted_count ?? count;
+          const errorCount = res?.error_count ?? 0;
+          updateToast(toastId, {
+            message:
+              errorCount > 0
+                ? `Permanently deleted ${deletedCount} item(s); ${errorCount} failed`
+                : `Permanently deleted ${deletedCount} item(s)`,
+            type: errorCount > 0 ? (deletedCount > 0 ? 'warning' : 'error') : 'success',
+          });
           setSelectedIds([]);
           await fetchItems();
           scheduleDoubleRafRestore(null);
         } catch {
-          updateToast(toastId, { message: 'Failed to queue permanent deletion', type: 'error' });
+          updateToast(toastId, { message: 'Failed to permanently delete selected items', type: 'error' });
           await fetchItems();
           scheduleDoubleRafRestore(null);
         } finally {
@@ -284,6 +336,24 @@ export function RecycleBin() {
               className="h-[42px] min-w-[210px] max-w-[280px] rounded-lg"
             />
           </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (allFilteredSelected || (selectedIds.length > 0 && filteredItems.length === 0)) {
+                  setSelectedIds([]);
+                } else {
+                  setSelectedIds(filteredItems.map((item) => item.id));
+                }
+              }}
+              disabled={isRemoving || (filteredItems.length === 0 && selectedIds.length === 0)}
+              className="admin-btn admin-btn--secondary text-sm whitespace-nowrap disabled:opacity-50"
+            >
+              {allFilteredSelected || (selectedIds.length > 0 && filteredItems.length === 0)
+                ? 'Unselect All'
+                : `Select All Filtered (${filteredItems.length})`}
+            </button>
+          </div>
         </div>
 
         {selectedIds.length > 0 && (
@@ -329,9 +399,9 @@ export function RecycleBin() {
                   <th className="w-12 text-center">
                     <input
                       type="checkbox"
-                      checked={paginatedItems.length > 0 && selectedIds.length === paginatedItems.length}
+                      checked={allPageSelected}
                       onChange={handleSelectAll}
-                      disabled={isRemoving}
+                      disabled={isRemoving || paginatedItems.length === 0}
                       className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer disabled:opacity-50"
                     />
                   </th>
@@ -375,6 +445,7 @@ export function RecycleBin() {
                         sourceModule === 'BATCH' ? 'bg-amber-100 text-amber-800' :
                         sourceModule === 'PERSONNEL' ? 'bg-emerald-100 text-emerald-800' :
                         sourceModule === 'RESEARCH_REF' ? 'bg-teal-100 text-teal-800' :
+                        sourceModule === 'CONTACT_MSG' ? 'bg-rose-100 text-rose-800' :
                         sourceModule.startsWith('CMS_') ? 'bg-indigo-100 text-indigo-800' :
                         sourceModule.startsWith('ERESOURCE_') ? 'bg-cyan-100 text-cyan-800' :
                         'bg-purple-100 text-purple-800'
@@ -383,6 +454,7 @@ export function RecycleBin() {
                          sourceModule === 'RESEARCH_REF' ? 'Research Ref' :
                          sourceModule === 'CMS_FILE' ? 'Manual File' :
                          sourceModule === 'CMS_LINK' ? 'External Link' :
+                         sourceModule === 'CONTACT_MSG' ? 'Contact Message' :
                          sourceModule.replace('_', ' ').toLowerCase()}
                       </span>
                     </td>

@@ -149,7 +149,7 @@ export function useExcelParser() {
           for (const sheetName of workbook.SheetNames) {
             const ws = workbook.Sheets[sheetName];
             // Read as 2D array to find the true header row
-            const rawArray: any[][] = XLSX.utils.sheet_to_json(ws, {
+            const rawArray = XLSX.utils.sheet_to_json<unknown[]>(ws, {
               header: 1,
               defval: null,
               raw: false,
@@ -191,7 +191,7 @@ export function useExcelParser() {
               if (!Array.isArray(rawData) || rawData.length === 0) continue;
               
               // Build object mapping
-              const rawRow: Record<string, any> = {};
+              const rawRow: Record<string, unknown> = {};
               for (let col = 0; col < headers.length; col++) {
                 if (headers[col]) {
                   rawRow[headers[col]] = rawData[col];
@@ -219,8 +219,9 @@ export function useExcelParser() {
           }
 
           resolve({ sheets, totalRows, warnings });
-        } catch (err: any) {
-          reject(new Error(`Failed to parse file: ${err.message}`));
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          reject(new Error(`Failed to parse file: ${msg}`));
         }
       };
 

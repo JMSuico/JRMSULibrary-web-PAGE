@@ -219,35 +219,52 @@ export function EResourcesManager() {
   const handleBulkDeleteDepts = () => {
     if (selectedDeptIds.size === 0) return;
     const ids = Array.from<number>(selectedDeptIds);
+    const idSet = new Set(ids);
     const count = ids.length;
     const backup = [...departmentsRef.current];
 
     captureNow(null);
     const filterDept = (depts: EResourceDepartment[]): EResourceDepartment[] => {
       return depts
-        .filter((d) => !selectedDeptIds.has(d.id))
+        .filter((d) => !idSet.has(d.id))
         .map((d) => ({
           ...d,
           children: d.children ? filterDept(d.children) : [],
         }));
     };
 
-    mutateDepartments(filterDept(departmentsRef.current));
+    const nextDepts = filterDept(departmentsRef.current);
+    if (selectedDeptId && !findDeptById(nextDepts, selectedDeptId)) {
+      setSelectedDeptId(null);
+      setSelectedFileIds(new Set());
+    }
+    mutateDepartments(nextDepts);
     setSelectedDeptIds(new Set());
 
     triggerDelete(
       `${count} selected folder(s)`,
       async () => {
         setIsRemoving(true);
-        const toastId = showToast(`${count} items processing in background...`, 'loading');
+        const toastId = showToast(`Removing ${count} folder(s)...`, 'loading');
         try {
-          await bulkApi.delete('ERESOURCE_DEPT', ids);
+          const res = await bulkApi.delete('ERESOURCE_DEPT', ids);
           markLocalSave();
           revalidateCacheByPrefix('admin:eresources');
-          showToast(`${count} folders successfully queued for deletion`, 'success');
+          revalidateCacheByPrefix('admin:recycle-bin');
+          const deletedCount = res?.deleted_count ?? count;
+          const errorCount = res?.error_count ?? 0;
+          await loadData();
+          if (errorCount > 0) {
+            showToast(
+              `Removed ${deletedCount} folder(s) to Recycle Bin; ${errorCount} failed`,
+              deletedCount > 0 ? 'warning' : 'error',
+            );
+          } else {
+            showToast(`Removed ${deletedCount} folder(s) to Recycle Bin`, 'success');
+          }
         } catch {
           await loadData();
-          showToast('Failed to queue deletion', 'error');
+          showToast('Failed to remove selected folders', 'error');
         } finally {
           setIsRemoving(false);
           removeToast(toastId);
@@ -365,6 +382,7 @@ export function EResourcesManager() {
   const handleBulkDeleteFiles = () => {
     if (selectedFileIds.size === 0) return;
     const ids = Array.from<number>(selectedFileIds);
+    const idSet = new Set(ids);
     const count = ids.length;
     const backup = [...departmentsRef.current];
 
@@ -372,7 +390,7 @@ export function EResourcesManager() {
     const removeFileFromDept = (depts: EResourceDepartment[]): EResourceDepartment[] => {
       return depts.map((d) => ({
         ...d,
-        files: d.files?.filter((f) => !selectedFileIds.has(f.id)),
+        files: d.files?.filter((f) => !idSet.has(f.id)),
         children: d.children ? removeFileFromDept(d.children) : [],
       }));
     };
@@ -384,15 +402,26 @@ export function EResourcesManager() {
       `${count} selected file(s)`,
       async () => {
         setIsRemoving(true);
-        const toastId = showToast(`${count} items processing in background...`, 'loading');
+        const toastId = showToast(`Removing ${count} file(s)...`, 'loading');
         try {
-          await bulkApi.delete('ERESOURCE_FILE', ids);
+          const res = await bulkApi.delete('ERESOURCE_FILE', ids);
           markLocalSave();
           revalidateCacheByPrefix('admin:eresources');
-          showToast(`${count} files successfully queued for deletion`, 'success');
+          revalidateCacheByPrefix('admin:recycle-bin');
+          const deletedCount = res?.deleted_count ?? count;
+          const errorCount = res?.error_count ?? 0;
+          await loadData();
+          if (errorCount > 0) {
+            showToast(
+              `Removed ${deletedCount} file(s) to Recycle Bin; ${errorCount} failed`,
+              deletedCount > 0 ? 'warning' : 'error',
+            );
+          } else {
+            showToast(`Removed ${deletedCount} file(s) to Recycle Bin`, 'success');
+          }
         } catch {
           await loadData();
-          showToast('Failed to queue deletion', 'error');
+          showToast('Failed to remove selected files', 'error');
         } finally {
           setIsRemoving(false);
           removeToast(toastId);
@@ -420,6 +449,9 @@ export function EResourcesManager() {
               isSelected ? 'bg-blue-50 border border-blue-200' : 'hover:bg-gray-50 border border-transparent'
             } ${isHighlighted ? 'ring-2 ring-amber-400 bg-amber-50/40' : ''}`}
             onClick={() => {
+              if (dept.id !== selectedDeptId) {
+                setSelectedFileIds(new Set());
+              }
               setSelectedDeptId(dept.id);
               if (hasChildren && !expandedFolders.has(String(dept.id))) {
                 toggleFolder(dept.id);
@@ -495,6 +527,22 @@ export function EResourcesManager() {
   };
 
   const selectedDept = selectedDeptId ? findDeptById(departments, selectedDeptId) : null;
+  const allDeptIds = useMemo(() => {
+    const ids: number[] = [];
+    const extractIds = (depts: EResourceDepartment[]) => {
+      depts.forEach((d) => {
+        ids.push(d.id);
+        if (d.children) extractIds(d.children);
+      });
+    };
+    extractIds(departments);
+    return ids;
+  }, [departments]);
+  const allDeptsSelected =
+    allDeptIds.length > 0 && allDeptIds.every((id) => selectedDeptIds.has(id));
+  const deptFileIds = selectedDept?.files?.map((f) => f.id) ?? [];
+  const allDeptFilesSelected =
+    deptFileIds.length > 0 && deptFileIds.every((id) => selectedFileIds.has(id));
   const loading = isLoading && departments.length === 0;
   const parentFolderOptions = useMemo<ScrollableSelectOption[]>(
     () => [
@@ -528,24 +576,16 @@ export function EResourcesManager() {
             <div className="flex gap-2">
               <button
                 onClick={() => {
-                  if (selectedDeptIds.size > 0) {
+                  if (allDeptsSelected || (selectedDeptIds.size > 0 && allDeptIds.length === 0)) {
                     setSelectedDeptIds(new Set());
                   } else {
-                    const allIds = new Set<number>();
-                    const extractIds = (depts: EResourceDepartment[]) => {
-                      depts.forEach((d) => {
-                        allIds.add(d.id);
-                        if (d.children) extractIds(d.children);
-                      });
-                    };
-                    extractIds(departments);
-                    setSelectedDeptIds(allIds);
+                    setSelectedDeptIds(new Set(allDeptIds));
                   }
                 }}
-                disabled={isRemoving}
-                className="text-sm flex items-center gap-1 bg-white border border-gray-200 px-2 py-1 rounded text-gray-700 hover:bg-gray-50"
+                disabled={isRemoving || (allDeptIds.length === 0 && selectedDeptIds.size === 0)}
+                className="text-sm flex items-center gap-1 bg-white border border-gray-200 px-2 py-1 rounded text-gray-700 hover:bg-gray-50 disabled:opacity-50"
               >
-                {selectedDeptIds.size > 0 ? 'Unselect All' : 'Select All'}
+                {allDeptsSelected || (selectedDeptIds.size > 0 && allDeptIds.length === 0) ? 'Unselect All' : 'Select All'}
               </button>
               {selectedDeptIds.size > 0 && (
                 <button
@@ -594,17 +634,18 @@ export function EResourcesManager() {
                 <div className="flex gap-2">
                   <button
                     onClick={() => {
-                      if (selectedFileIds.size > 0) {
+                      if (allDeptFilesSelected || (selectedFileIds.size > 0 && deptFileIds.length === 0)) {
                         setSelectedFileIds(new Set());
                       } else {
-                        const allIds = new Set<number>(selectedDept.files?.map((f) => f.id) || []);
-                        setSelectedFileIds(allIds);
+                        setSelectedFileIds(new Set(deptFileIds));
                       }
                     }}
-                    disabled={isRemoving}
-                    className="text-sm flex items-center gap-1 bg-white border border-gray-200 px-3 py-1.5 rounded text-gray-700 hover:bg-gray-50 font-medium"
+                    disabled={isRemoving || (deptFileIds.length === 0 && selectedFileIds.size === 0)}
+                    className="text-sm flex items-center gap-1 bg-white border border-gray-200 px-3 py-1.5 rounded text-gray-700 hover:bg-gray-50 font-medium disabled:opacity-50"
                   >
-                    {selectedFileIds.size > 0 ? 'Unselect All' : 'Select All'}
+                    {allDeptFilesSelected || (selectedFileIds.size > 0 && deptFileIds.length === 0)
+                      ? 'Unselect All'
+                      : `Select All (${deptFileIds.length})`}
                   </button>
                   {selectedFileIds.size > 0 && (
                     <button

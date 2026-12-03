@@ -441,5 +441,144 @@ class TestRepositoryAndAIServiceQueryEfficiency(unittest.TestCase):
         )
 
 
+@unittest.skipUnless(HAS_DJANGO, "Requires backend runtime with Django installed")
+class TestAutoDraftAndDefenseSafeguards(unittest.TestCase):
+    """Wave 1 TDD regressions for Claude connect timeout, Ollama num_ctx/dodge, Tier 1 facility queries, and email draft speed/hours."""
+
+    @staticmethod
+    def _make_ai_service(provider_registry=None, settings_repo=None):
+        from Features.Services.Implementations import ai_service as ai_mod
+
+        empty_list_repo = lambda: MagicMock(
+            get_all=MagicMock(return_value=[]),
+            get_all_active=MagicMock(return_value=[]),
+        )
+        if settings_repo is None:
+            settings_repo = MagicMock()
+            settings_repo.get_settings.return_value = SimpleNamespace(
+                opening_hours_mon_fri="7:00 AM - 7:00 PM",
+                opening_hours_sat="Closed",
+                opening_hours_sun="Closed",
+                contact_email="katipunan.library@jrmsu.edu.ph",
+                alternate_email="library@jrmsu.edu.ph",
+                address="Barangay Dos, Katipunan, Zamboanga del Norte",
+                room_availability={},
+            )
+
+        return ai_mod.AIService(
+            personnel_repo=empty_list_repo(),
+            link_repo=empty_list_repo(),
+            batch_repo=MagicMock(get_display_batch=MagicMock(return_value=None)),
+            book_repo=MagicMock(
+                get_all_active=MagicMock(return_value=[]),
+                get_inventory_summary=MagicMock(return_value={"total": 0, "picture_count": 0, "named_count": 0, "named_books": []}),
+            ),
+            reference_repo=MagicMock(get_all=MagicMock(return_value=[]), get_count=MagicMock(return_value=0)),
+            faq_repo=empty_list_repo(),
+            gallery_repo=empty_list_repo(),
+            settings_repo=settings_repo,
+            eresource_dept_repo=MagicMock(get_all=MagicMock(return_value=[]), get_all_with_parents=MagicMock(return_value=[])),
+            eresource_file_repo=MagicMock(get_all=MagicMock(return_value=[]), get_all_active=MagicMock(return_value=[])),
+            page_content_repo=MagicMock(get_by_slug=MagicMock(return_value=None)),
+            managed_file_repo=empty_list_repo(),
+            page_image_repo=empty_list_repo(),
+            provider_registry=provider_registry if provider_registry is not None else MagicMock(),
+            site_visit_repo=MagicMock(get_total_count=MagicMock(return_value=0)),
+        )
+
+    def test_claude_default_connect_timeout_resilient_for_campus_wifi(self) -> None:
+        from Features.Infrastructure.AiProviders.claude_provider import ClaudeLLMProvider
+
+        self.assertGreaterEqual(
+            ClaudeLLMProvider.DEFAULT_CONNECT_TIMEOUT,
+            4.0,
+            "ClaudeLLMProvider.DEFAULT_CONNECT_TIMEOUT must be >= 4.0s so campus TLS handshakes >1.5s do not falsely trip the circuit breaker.",
+        )
+
+    def test_ollama_context_window_and_refusal_dodge_pattern(self) -> None:
+        service = self._make_ai_service()
+
+        tier1_opts = service._get_ollama_options("TIER_1")
+        self.assertGreaterEqual(
+            tier1_opts["num_ctx"],
+            4096,
+            f"TIER_1 num_ctx must be >= 4096 to avoid truncating institutional context (got {tier1_opts.get('num_ctx')}).",
+        )
+        self.assertTrue(
+            service._is_incapability_dodge("I'm sorry, but I can't assist with that."),
+            "_is_incapability_dodge must flag standard refusal phrasing like 'I'm sorry, but I can't assist with that.'",
+        )
+
+    def test_tier1_handles_casual_wifi_printer_workstation_time_in_queries(self) -> None:
+        from Features.Services.Implementations import ai_service as ai_mod
+
+        registry = MagicMock()
+        service = self._make_ai_service(provider_registry=registry)
+        mock_cache = MagicMock(get=MagicMock(return_value=None), add=MagicMock(return_value=True), set=MagicMock(), delete=MagicMock())
+
+        with patch.object(ai_mod, "cache", mock_cache):
+            wifi_ans = service._resolve_deterministic_database_intent("is there free wifi?")
+            print_ans = service._resolve_deterministic_database_intent("can i print here?")
+            time_ans = service._resolve_deterministic_database_intent("time in time out in the library?")
+
+            self.assertIsNotNone(wifi_ans, "'is there free wifi?' must resolve at Tier 1 without hitting Tier 3 LLM")
+            self.assertIn("2 free wi-fi", wifi_ans.lower())
+
+            self.assertIsNotNone(print_ans, "'can i print here?' must resolve at Tier 1 without hitting Tier 3 LLM")
+            self.assertIn("print", print_ans.lower())
+            self.assertIn("fee", print_ans.lower())
+
+            self.assertIsNotNone(time_ans, "'time in time out in the library?' must resolve at Tier 1 without hitting Tier 3 LLM")
+            self.assertIn("manual username and password", time_ans.lower())
+
+            streamed = service.generate_chat_response("is there free wifi?")
+            self.assertIn("2 free wi-fi", streamed.lower())
+
+        registry.get_ordered_strategies.assert_not_called()
+
+    def test_email_reply_draft_uses_hedged_or_fast_budget_and_correct_hours(self) -> None:
+        from Features.Services.Implementations import ai_service as ai_mod
+
+        strategy = MagicMock()
+        strategy.provider_id = "ollama"
+        strategy.complete_chat.return_value = (
+            "Dear Juan,\n\n"
+            "Thank you for contacting JRMSU Katipunan Campus Library. We are open Monday to Friday, 7:00 AM - 7:00 PM.\n\n"
+            "Warm regards,\nJRMSU-Katipunan Campus Library Staff"
+        )
+
+        registry = MagicMock()
+        registry.get_ordered_strategies.return_value = [strategy]
+        service = self._make_ai_service(provider_registry=registry)
+        mock_cache = MagicMock(get=MagicMock(return_value=None), add=MagicMock(return_value=True), set=MagicMock(), delete=MagicMock())
+
+        with patch.object(ai_mod, "cache", mock_cache):
+            draft = service.generate_email_reply_draft({
+                "sender_name": "Juan",
+                "subject": "Library Hours and Borrowing",
+                "message_text": "What time are you open and what do I bring to borrow books?",
+            })
+
+        self.assertIn("Dear Juan,", draft)
+        strategy.complete_chat.assert_called()
+        messages_arg, gen_config_arg, _ = strategy.complete_chat.call_args[0]
+        system_prompt = messages_arg[0]["content"]
+
+        self.assertIn("7:00 am", system_prompt.lower())
+        self.assertIn("7:00 pm", system_prompt.lower())
+        self.assertNotIn("8:00 am to 5:00 pm", system_prompt.lower())
+        self.assertNotIn("library card", system_prompt.lower())
+        self.assertLessEqual(
+            gen_config_arg.max_tokens,
+            260,
+            f"Email reply draft num_predict must be <= 260 for fast completion (got {gen_config_arg.max_tokens}).",
+        )
+        self.assertLessEqual(
+            gen_config_arg.read_timeout_seconds,
+            35.0,
+            f"Email reply draft read_timeout_seconds must be <= 35.0s (got {gen_config_arg.read_timeout_seconds}).",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

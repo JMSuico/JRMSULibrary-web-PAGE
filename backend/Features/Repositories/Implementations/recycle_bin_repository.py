@@ -44,10 +44,11 @@ class RecycleBinRepository(IRecycleBinRepository):
         return RecycleBin.objects.filter(id=id).first()
 
     def create(self, original_id: int, source_module: str, item_name: str, data_snapshot: dict, user_id: int = None) -> Any:
+        safe_item_name = str(item_name or "Deleted Item")[:300]
         return RecycleBin.objects.create(
             original_id=original_id,
             source_module=source_module,
-            item_name=item_name,
+            item_name=safe_item_name,
             data_snapshot=data_snapshot,
             deleted_by=user_id
         )
@@ -120,11 +121,15 @@ class RecycleBinRepository(IRecycleBinRepository):
             elif item.source_module == 'PERSONNEL':
                 snap = _clean_urls(dict(item.data_snapshot))
                 snap.pop('id', None)
+                snap.pop('photo_version', None)
+                snap.pop('updated_at', None)
                 Personnel.objects.create(**snap)
 
             elif item.source_module == 'RESEARCH_REF':
                 snap = _clean_urls(dict(item.data_snapshot))
                 snap.pop('id', None)
+                snap.pop('created_at', None)
+                snap.pop('updated_at', None)
                 ResearchReference.objects.create(**snap)
 
             elif item.source_module == 'ERESOURCE_DEPT':
@@ -148,6 +153,8 @@ class RecycleBinRepository(IRecycleBinRepository):
                         f_snap = _clean_urls(dict(file_snap))
                         f_snap.pop('id', None)
                         f_snap.pop('department', None)
+                        f_snap.pop('created_at', None)
+                        f_snap.pop('updated_at', None)
                         EResourceFile.objects.create(department=dept, **f_snap)
                         
                     # Restore sub-departments recursively
@@ -163,6 +170,8 @@ class RecycleBinRepository(IRecycleBinRepository):
                 snap.pop('id', None)
                 snap.pop('children', None)
                 snap.pop('files', None)
+                snap.pop('created_at', None)
+                snap.pop('updated_at', None)
                 
                 dept_id = snap.pop('department', None)
                 if dept_id:

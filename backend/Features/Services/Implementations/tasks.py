@@ -59,6 +59,7 @@ def process_bulk_delete_task(ids, user_id=None):
     success, result = service.bulk_delete_references(ids, user_id=user_id)
     return result
 # [Layer: Services/Implementations] - tasks_bulk.py
+import inspect
 from celery import shared_task
 from django.db import transaction
 
@@ -109,59 +110,125 @@ def get_service_for_type(entity_type):
         return NewlyAcquiredBookService(NewlyAcquiredBookRepository())
     return None
 
-@shared_task
-def generic_bulk_delete_task(entity_type, ids, user_id=None):
+
+def _coerce_item_id(item_id):
+    """Convert numeric string IDs to int while preserving non-numeric string IDs."""
+    if isinstance(item_id, str):
+        stripped = item_id.strip()
+        if stripped.isdigit():
+            return int(stripped)
+    return item_id
+
+
+def _call_service_delete(service, item_id, actor_user_id=None) -> bool:
+    """Invoke service.delete(...) safely without colliding when param 0 is named 'user_id'."""
+    sig = inspect.signature(service.delete)
+    params = list(sig.parameters.values())
+    first_param_name = params[0].name if params else None
+
+    if 'actor_user_id' in sig.parameters:
+        return bool(service.delete(item_id, actor_user_id=actor_user_id))
+    if 'deleted_by' in sig.parameters:
+        return bool(service.delete(item_id, deleted_by=actor_user_id))
+    if 'user_id' in sig.parameters and first_param_name != 'user_id':
+        return bool(service.delete(item_id, user_id=actor_user_id))
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params) and first_param_name != 'user_id':
+        return bool(service.delete(item_id, user_id=actor_user_id))
+    return bool(service.delete(item_id))
+
+
+def _execute_bulk_delete(entity_type, ids, user_id=None) -> dict:
+    """Execute bulk soft-delete across any supported entity service and return structured counts."""
     service = get_service_for_type(entity_type)
     if not service:
-        return f"Unknown entity type {entity_type}"
-    
+        return {
+            "entity_type": entity_type,
+            "deleted_count": 0,
+            "error_count": 1,
+            "errors": [f"Unknown entity type {entity_type}"],
+        }
+
     deleted_count = 0
     errors = []
-    
-    for item_id in ids:
+
+    for raw_id in ids:
+        item_id = _coerce_item_id(raw_id)
         try:
             with transaction.atomic():
-                import inspect
-                sig = inspect.signature(service.delete)
-                if 'user_id' in sig.parameters:
-                    res = service.delete(item_id, user_id=user_id)
-                else:
-                    res = service.delete(item_id)
-                if res:
+                if _call_service_delete(service, item_id, actor_user_id=user_id):
                     deleted_count += 1
         except Exception as e:
-            errors.append(f"Failed to delete {item_id}: {str(e)}")
-                
-    return f"Successfully deleted {deleted_count} {entity_type}s. Errors: {len(errors)}"
+            errors.append(f"Failed to delete {raw_id}: {str(e)}")
+
+    return {
+        "entity_type": entity_type,
+        "deleted_count": deleted_count,
+        "error_count": len(errors),
+        "errors": errors,
+    }
+
+
+def _execute_bulk_restore(ids, user_id=None) -> dict:
+    """Execute bulk restore from RecycleBin and return structured counts."""
+    from Features.Services.Implementations.recycle_bin_service import RecycleBinService
+    service = RecycleBinService()
+
+    restored_count = 0
+    errors = []
+    for raw_id in ids:
+        item_id = _coerce_item_id(raw_id)
+        try:
+            with transaction.atomic():
+                if service.restore_item(item_id):
+                    restored_count += 1
+        except Exception as e:
+            errors.append(f"Failed to restore {raw_id}: {str(e)}")
+
+    return {
+        "restored_count": restored_count,
+        "error_count": len(errors),
+        "errors": errors,
+    }
+
+
+def _execute_bulk_hard_delete(ids, user_id=None) -> dict:
+    """Execute bulk permanent deletion from RecycleBin and return structured counts."""
+    from Features.Services.Implementations.recycle_bin_service import RecycleBinService
+    service = RecycleBinService()
+
+    deleted_count = 0
+    errors = []
+    for raw_id in ids:
+        item_id = _coerce_item_id(raw_id)
+        try:
+            with transaction.atomic():
+                if service.delete_permanently(item_id):
+                    deleted_count += 1
+        except Exception as e:
+            errors.append(f"Failed to hard delete {raw_id}: {str(e)}")
+
+    return {
+        "deleted_count": deleted_count,
+        "error_count": len(errors),
+        "errors": errors,
+    }
+
+
+@shared_task
+def generic_bulk_delete_task(entity_type, ids, user_id=None):
+    result = _execute_bulk_delete(entity_type, ids, user_id=user_id)
+    if result["errors"] == [f"Unknown entity type {entity_type}"]:
+        return f"Unknown entity type {entity_type}"
+    return f"Successfully deleted {result['deleted_count']} {entity_type}s. Errors: {result['error_count']}"
+
 
 @shared_task
 def generic_bulk_restore_task(ids, user_id=None):
-    from Features.Services.Implementations.recycle_bin_service import RecycleBinService
-    service = RecycleBinService()
-    
-    restored_count = 0
-    for item_id in ids:
-        try:
-            with transaction.atomic():
-                res = service.restore_item(item_id)
-                if res:
-                    restored_count += 1
-        except Exception:
-            pass
-    return f"Restored {restored_count} items"
+    result = _execute_bulk_restore(ids, user_id=user_id)
+    return f"Restored {result['restored_count']} items"
+
 
 @shared_task
 def generic_bulk_hard_delete_task(ids, user_id=None):
-    from Features.Services.Implementations.recycle_bin_service import RecycleBinService
-    service = RecycleBinService()
-    
-    deleted_count = 0
-    for item_id in ids:
-        try:
-            with transaction.atomic():
-                res = service.delete_permanently(item_id)
-                if res:
-                    deleted_count += 1
-        except Exception:
-            pass
-    return f"Hard deleted {deleted_count} items"
+    result = _execute_bulk_hard_delete(ids, user_id=user_id)
+    return f"Hard deleted {result['deleted_count']} items"

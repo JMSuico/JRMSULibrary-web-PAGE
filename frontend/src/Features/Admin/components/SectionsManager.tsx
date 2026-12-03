@@ -31,7 +31,8 @@ import {
 import { UndoDeleteToast } from '@/src/Components/Shared/UndoDeleteToast';
 import { Pagination } from '@/src/Components/Shared/Pagination';
 import { PAGE_SIZE_OPTIONS, findPageForItemIndex } from '@/src/Hooks/usePagination';
-import { processInChunks } from '@/src/Libs/chunkUtils';
+import { bulkApi } from '@/src/Endpoints/bulkApi';
+import { dedupById } from '@/src/Libs/chunkUtils';
 import { compressUploadImageIfNeeded } from '@/src/Libs/imageUploadCompression';
 import { enqueueUploadJob, useUploadJobs } from '@/src/Libs/uploadJobManager';
 
@@ -161,34 +162,49 @@ export function SectionsManager() {
   const handleBulkDeleteSections = () => {
     if (selectedSectionIds.size === 0) return;
     captureNow();
-    const idsToDelete = Array.from<number>(selectedSectionIds);
+    const idsToDelete = Array.from<number>(selectedSectionIds).filter((id) => id >= 0);
+    if (idsToDelete.length === 0) {
+      showToast('Selected images are still finishing upload; wait a moment before deleting.', 'info');
+      return;
+    }
+    const deleteIdSet = new Set(idsToDelete);
     const count = idsToDelete.length;
-    const imagesToDelete = imagesRef.current.filter((img) => selectedSectionIds.has(img.id));
+    const imagesToDelete = imagesRef.current.filter((img) => deleteIdSet.has(img.id));
 
     // Optimistic remove
-    mutate(imagesRef.current.filter((img) => !selectedSectionIds.has(img.id)));
-    setSelectedSectionIds(new Set());
+    mutate(imagesRef.current.filter((img) => !deleteIdSet.has(img.id)));
+    setSelectedSectionIds((prev) => {
+      const next = new Set(prev);
+      idsToDelete.forEach((id) => next.delete(id));
+      return next;
+    });
 
     triggerDelete(
       `${count} selected image(s)`,
       async () => {
         setIsRemoving(true);
-        const toastId = showToast(`${count} removing processing.`, 'loading');
+        const toastId = showToast(`Removing ${count} image(s)...`, 'loading');
         try {
-          await processInChunks(
-            idsToDelete,
-            10,
-            (id: number) => galleryApi.deleteImage(id),
-            () => {},
-          );
+          const res = await bulkApi.delete('GALLERY', idsToDelete);
           markLocalSave();
           revalidateCacheByPrefix('admin:sections');
-          showToast(`Permanently removed ${count} images`, 'success');
+          revalidateCacheByPrefix('admin:recycle-bin');
+          revalidateCacheByPrefix('public:gallery');
+          const deletedCount = res?.deleted_count ?? count;
+          const errorCount = res?.error_count ?? 0;
           await refetch();
           scheduleDoubleRafRestore(null);
+          if (errorCount > 0) {
+            showToast(
+              `Moved ${deletedCount} image(s) to Recycle Bin; ${errorCount} failed`,
+              deletedCount > 0 ? 'warning' : 'error',
+            );
+          } else {
+            showToast(`Moved ${deletedCount} image(s) to Recycle Bin`, 'success');
+          }
         } catch {
-          mutate([...imagesRef.current, ...imagesToDelete]);
-          showToast('Failed to remove some images', 'error');
+          mutate(dedupById([...imagesRef.current, ...imagesToDelete]));
+          showToast('Failed to remove selected images', 'error');
           scheduleDoubleRafRestore(null);
         } finally {
           setIsRemoving(false);
@@ -196,7 +212,7 @@ export function SectionsManager() {
         }
       },
       () => {
-        mutate([...imagesRef.current, ...imagesToDelete]);
+        mutate(dedupById([...imagesRef.current, ...imagesToDelete]));
         scheduleDoubleRafRestore(null);
         showToast('Bulk deletion undone', 'success');
       },
@@ -334,6 +350,10 @@ export function SectionsManager() {
     );
   }, [images, debouncedSearch]);
 
+  const selectableSections = useMemo(() => filtered.filter((img) => img.id >= 0), [filtered]);
+  const allSelectableSelected =
+    selectableSections.length > 0 && selectableSections.every((img) => selectedSectionIds.has(img.id));
+
   const {
     currentPage,
     totalPages,
@@ -348,6 +368,10 @@ export function SectionsManager() {
     storageKey: 'jrmsu_admin_sections_page_size',
     pageStorageKey: 'admin:sections:page',
   });
+  const paginatedSelectableSections = useMemo(
+    () => paginatedSections.filter((img) => img.id >= 0),
+    [paginatedSections],
+  );
 
   const prevSearchRef = useRef<string>(debouncedSearch);
   useEffect(() => {
@@ -419,15 +443,17 @@ export function SectionsManager() {
             <button
               className="admin-btn admin-btn--secondary text-sm"
               onClick={() => {
-                if (selectedSectionIds.size > 0) {
+                if (allSelectableSelected || (selectedSectionIds.size > 0 && selectableSections.length === 0)) {
                   setSelectedSectionIds(new Set());
                 } else {
-                  setSelectedSectionIds(new Set(filtered.map((img) => img.id)));
+                  setSelectedSectionIds(new Set(selectableSections.map((img) => img.id)));
                 }
               }}
-              disabled={isRemoving}
+              disabled={isRemoving || (selectableSections.length === 0 && selectedSectionIds.size === 0)}
             >
-              {selectedSectionIds.size > 0 ? 'Unselect All' : 'Select All'}
+              {allSelectableSelected || (selectedSectionIds.size > 0 && selectableSections.length === 0)
+                ? 'Unselect All'
+                : `Select All (${selectableSections.length})`}
             </button>
             {selectedSectionIds.size > 0 && (
               <button
@@ -476,14 +502,14 @@ export function SectionsManager() {
                       <th style={{ width: '40px', textAlign: 'center' }}>
                         <input
                           type="checkbox"
-                          checked={paginatedSections.length > 0 && paginatedSections.every((s) => selectedSectionIds.has(s.id))}
-                          disabled={isRemoving}
+                          checked={paginatedSelectableSections.length > 0 && paginatedSelectableSections.every((s) => selectedSectionIds.has(s.id))}
+                          disabled={isRemoving || paginatedSelectableSections.length === 0}
                           onChange={(e) => {
                             const newSelected = new Set(selectedSectionIds);
                             if (e.target.checked) {
-                              paginatedSections.forEach((s) => newSelected.add(s.id));
+                              paginatedSelectableSections.forEach((s) => newSelected.add(s.id));
                             } else {
-                              paginatedSections.forEach((s) => newSelected.delete(s.id));
+                              paginatedSelectableSections.forEach((s) => newSelected.delete(s.id));
                             }
                             setSelectedSectionIds(newSelected);
                           }}

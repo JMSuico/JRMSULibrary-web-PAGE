@@ -7,9 +7,9 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from Features.Services.Implementations.tasks import (
-    generic_bulk_delete_task,
-    generic_bulk_hard_delete_task,
-    generic_bulk_restore_task,
+    _execute_bulk_delete,
+    _execute_bulk_hard_delete,
+    _execute_bulk_restore,
 )
 
 logger = logging.getLogger(__name__)
@@ -61,12 +61,24 @@ def _validate_ids(ids):
     return ids, None
 
 
+class IsStaffOrLibrarian(permissions.BasePermission):
+    """Allow authenticated staff, superusers, or librarian accounts to perform bulk operations."""
+
+    def has_permission(self, request, view):
+        user = getattr(request, 'user', None)
+        return bool(
+            user
+            and user.is_authenticated
+            and (user.is_staff or user.is_superuser or getattr(user, 'is_librarian', False))
+        )
+
+
 class BulkActionViewSet(viewsets.ViewSet):
     """
-    Universal bulk operation endpoint that offloads heavy deletions to Celery tasks.
-    Requires Staff/Admin privileges.
+    Universal bulk operation endpoint executing synchronous bounded bulk actions (<= 500 IDs).
+    Requires Staff, Superuser, or Librarian privileges.
     """
-    permission_classes = [permissions.IsAuthenticated, permissions.IsAdminUser]
+    permission_classes = [permissions.IsAuthenticated, IsStaffOrLibrarian]
 
     @action(detail=False, methods=['post'])
     def delete(self, request):
@@ -82,15 +94,23 @@ class BulkActionViewSet(viewsets.ViewSet):
             return Response({"detail": err}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            generic_bulk_delete_task.delay(entity_type, validated_ids, request.user.id)
+            result = _execute_bulk_delete(entity_type, validated_ids, user_id=request.user.id)
         except Exception:
-            logger.exception("Failed to enqueue bulk delete task")
+            logger.exception("Bulk delete failed unexpectedly")
             return Response(
-                {"detail": "Background task queue unavailable."},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                {"detail": "Bulk delete failed."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
-        return Response({"detail": "Bulk delete processing in background"}, status=status.HTTP_202_ACCEPTED)
+        return Response(
+            {
+                "detail": f"Successfully deleted {result['deleted_count']} {entity_type} item(s).",
+                "deleted_count": result["deleted_count"],
+                "error_count": result["error_count"],
+                "errors": result["errors"],
+            },
+            status=status.HTTP_200_OK,
+        )
 
     @action(detail=False, methods=['post'])
     def restore(self, request):
@@ -99,15 +119,23 @@ class BulkActionViewSet(viewsets.ViewSet):
             return Response({"detail": err}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            generic_bulk_restore_task.delay(validated_ids, request.user.id)
+            result = _execute_bulk_restore(validated_ids, user_id=request.user.id)
         except Exception:
-            logger.exception("Failed to enqueue bulk restore task")
+            logger.exception("Bulk restore failed unexpectedly")
             return Response(
-                {"detail": "Background task queue unavailable."},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                {"detail": "Bulk restore failed."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
-        return Response({"detail": "Bulk restore processing in background"}, status=status.HTTP_202_ACCEPTED)
+        return Response(
+            {
+                "detail": f"Restored {result['restored_count']} item(s).",
+                "restored_count": result["restored_count"],
+                "error_count": result["error_count"],
+                "errors": result["errors"],
+            },
+            status=status.HTTP_200_OK,
+        )
 
     @action(detail=False, methods=['post'])
     def hard_delete(self, request):
@@ -116,12 +144,20 @@ class BulkActionViewSet(viewsets.ViewSet):
             return Response({"detail": err}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            generic_bulk_hard_delete_task.delay(validated_ids, request.user.id)
+            result = _execute_bulk_hard_delete(validated_ids, user_id=request.user.id)
         except Exception:
-            logger.exception("Failed to enqueue bulk hard delete task")
+            logger.exception("Bulk hard delete failed unexpectedly")
             return Response(
-                {"detail": "Background task queue unavailable."},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                {"detail": "Bulk hard delete failed."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
-        return Response({"detail": "Bulk hard delete processing in background"}, status=status.HTTP_202_ACCEPTED)
+        return Response(
+            {
+                "detail": f"Hard deleted {result['deleted_count']} item(s).",
+                "deleted_count": result["deleted_count"],
+                "error_count": result["error_count"],
+                "errors": result["errors"],
+            },
+            status=status.HTTP_200_OK,
+        )

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { X, Loader2, Mail, KeyRound, CheckCircle } from 'lucide-react';
 import { userApi } from '@/src/Endpoints/userApi';
 import { useToast } from '@/src/Hooks/useToast';
+import { getErrorMessage } from '@/src/Libs/chunkUtils';
 
 interface ForgotPasswordModalProps {
   isOpen: boolean;
@@ -26,8 +27,8 @@ export function ForgotPasswordModal({ isOpen, onClose }: ForgotPasswordModalProp
       await userApi.requestPasswordReset(email);
       showToast('If that email exists, a reset code was sent.', 'success');
       setStep(2);
-    } catch (err: any) {
-      showToast(err.message || 'Failed to request reset', 'error');
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, 'Failed to request reset'), 'error');
     } finally {
       setIsLoading(false);
     }
@@ -47,8 +48,8 @@ export function ForgotPasswordModal({ isOpen, onClose }: ForgotPasswordModalProp
         setCode('');
         setNewPassword('');
       }, 300);
-    } catch (err: any) {
-      showToast(err.message || 'Failed to reset password', 'error');
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, 'Failed to reset password'), 'error');
     } finally {
       setIsLoading(false);
     }

@@ -37,7 +37,7 @@ export const LibraryMapSection: React.FC = () => {
   };
 
   return (
-    <section id="library-map" className={`py-section-py-desktop reveal ${isVisible ? 'visible' : ''}`} ref={ref as any}>
+    <section id="library-map" className={`py-section-py-desktop reveal ${isVisible ? 'visible' : ''}`} ref={ref}>
       <div className="max-w-max-width mx-auto px-4 md:px-gutter">
         {/* Section Header */}
         <div className="text-center mb-10">

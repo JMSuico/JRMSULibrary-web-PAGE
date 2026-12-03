@@ -290,9 +290,13 @@ export function ResearchReferencesManager({ active = true }: { active?: boolean 
     );
   };
 
+  const currentPageIds = useMemo(() => data?.results.map((r) => r.id) ?? [], [data]);
+  const allPageSelected =
+    currentPageIds.length > 0 && currentPageIds.every((id) => selectedIds.has(id));
+
   const handleSelectAll = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.checked && data) {
-      setSelectedIds(new Set(data.results.map((r) => r.id)));
+    if (e.target.checked && currentPageIds.length > 0) {
+      setSelectedIds(new Set(currentPageIds));
     } else {
       setSelectedIds(new Set());
     }
@@ -308,13 +312,14 @@ export function ResearchReferencesManager({ active = true }: { active?: boolean 
   const handleBulkDelete = () => {
     if (selectedIds.size === 0) return;
     const idsToDelete = Array.from<number>(selectedIds);
+    const deleteIdSet = new Set(idsToDelete);
     const count = idsToDelete.length;
 
     captureNow(null);
     if (dataRef.current) {
       mutate({
         ...dataRef.current,
-        results: dataRef.current.results.filter((r) => !selectedIds.has(r.id)),
+        results: dataRef.current.results.filter((r) => !deleteIdSet.has(r.id)),
       });
     }
 
@@ -322,17 +327,27 @@ export function ResearchReferencesManager({ active = true }: { active?: boolean 
       `${count} references`,
       async () => {
         setIsDeletingBulk(true);
-        const toastId = showToast(`${count} items processing in background...`, 'loading');
+        const toastId = showToast(`Moving ${count} reference(s) to Recycle Bin...`, 'loading');
         try {
-          await bulkApi.delete('RESEARCH_REF', idsToDelete);
+          const res = await bulkApi.delete('RESEARCH_REF', idsToDelete);
           setSelectedIds(new Set());
           markLocalSave();
           revalidateCacheByPrefix('admin:references');
-          showToast(`${count} references successfully queued for deletion`, 'success');
+          revalidateCacheByPrefix('admin:recycle-bin');
+          const deletedCount = res?.deleted_count ?? count;
+          const errorCount = res?.error_count ?? 0;
           await refetch();
+          if (errorCount > 0) {
+            showToast(
+              `Moved ${deletedCount} reference(s) to Recycle Bin; ${errorCount} failed`,
+              deletedCount > 0 ? 'warning' : 'error',
+            );
+          } else {
+            showToast(`Moved ${deletedCount} reference(s) to Recycle Bin`, 'success');
+          }
         } catch {
           await refetch();
-          showToast('Failed to queue deletion', 'error');
+          showToast('Failed to move selected references to Recycle Bin', 'error');
         } finally {
           setIsDeletingBulk(false);
           removeToast(toastId);
@@ -441,15 +456,17 @@ export function ResearchReferencesManager({ active = true }: { active?: boolean 
             <button
               className="admin-btn admin-btn--secondary text-sm"
               onClick={() => {
-                if (selectedIds.size > 0) {
+                if (allPageSelected || (selectedIds.size > 0 && currentPageIds.length === 0)) {
                   setSelectedIds(new Set());
                 } else {
-                  if (data) setSelectedIds(new Set(data.results.map((r) => r.id)));
+                  setSelectedIds(new Set(currentPageIds));
                 }
               }}
-              disabled={isDeletingBulk}
+              disabled={isDeletingBulk || (currentPageIds.length === 0 && selectedIds.size === 0)}
             >
-              {selectedIds.size > 0 ? 'Unselect All' : 'Select All'}
+              {allPageSelected || (selectedIds.size > 0 && currentPageIds.length === 0)
+                ? 'Unselect All'
+                : `Select All (${currentPageIds.length})`}
             </button>
             {selectedIds.size > 0 && (
               <button
@@ -495,8 +512,8 @@ export function ResearchReferencesManager({ active = true }: { active?: boolean 
                 <input
                   type="checkbox"
                   className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer disabled:opacity-50"
-                  checked={data?.results.length ? selectedIds.size === data.results.length : false}
-                  disabled={isDeletingBulk}
+                  checked={allPageSelected}
+                  disabled={isDeletingBulk || currentPageIds.length === 0}
                   onChange={handleSelectAll}
                 />
               </th>

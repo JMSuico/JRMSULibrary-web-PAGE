@@ -81,7 +81,7 @@ export const ServicesSection: React.FC = () => {
   };
 
   return (
-    <div id="services" className={`pb-section-py-desktop pt-4 max-w-max-width mx-auto px-4 md:px-gutter reveal ${isVisible ? 'visible' : ''}`} ref={ref as any}>
+    <div id="services" className={`pb-section-py-desktop pt-4 max-w-max-width mx-auto px-4 md:px-gutter reveal ${isVisible ? 'visible' : ''}`} ref={ref}>
       <div className="px-0 sm:p-4 md:p-8 md:p-12 bg-transparent">
         {/* 17 Services List */}
         <div className="mb-12 bg-navy-mid/60 rounded-2xl p-6 md:p-8 border border-gold-light/20">
@@ -182,7 +182,7 @@ export const ServicesSection: React.FC = () => {
                             <tr
                               key={i}
                               className={
-                                (step as any).isOverdue
+                                (step as { isOverdue?: boolean }).isOverdue
                                   ? 'bg-amber-900/30 border-l-4 border-l-amber-500'
                                   : i % 2 === 0 ? 'bg-navy-dark/40' : 'bg-navy-mid/40'
                               }
@@ -190,7 +190,7 @@ export const ServicesSection: React.FC = () => {
                               <td className="p-3 font-bold text-gold-light">{step.step}</td>
                               <td className="p-3 text-white/80">{step.client}</td>
                               <td className="p-3 text-white/80">{step.agency}</td>
-                              <td className={`p-3 font-medium text-white/80 ${(step as any).isOverdue ? 'text-amber-400' : ''}`}>{step.fees}</td>
+                              <td className={`p-3 font-medium text-white/80 ${(step as { isOverdue?: boolean }).isOverdue ? 'text-amber-400' : ''}`}>{step.fees}</td>
                               <td className="p-3 text-white/80">{step.time}</td>
                             </tr>
                           ))}

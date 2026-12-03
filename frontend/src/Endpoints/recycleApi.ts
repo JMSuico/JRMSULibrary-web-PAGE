@@ -6,7 +6,7 @@ export interface RecycleBinItem {
   original_id: number;
   source_module: 'BOOKS' | 'GALLERY';
   item_name: string;
-  data_snapshot: any;
+  data_snapshot: Record<string, unknown>;
   deleted_at: string;
   deleted_by: number | null;
 }

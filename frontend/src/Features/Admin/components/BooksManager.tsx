@@ -17,7 +17,8 @@ import { useUndoDelete } from '@/src/Hooks/useUndoDelete';
 import { Pagination } from '@/src/Components/Shared/Pagination';
 import { usePersistentState, useScrollRestoration, usePagination, useModalSafeCmsSync } from '@/src/Hooks';
 import { PAGE_SIZE_OPTIONS, findPageForItemIndex } from '@/src/Hooks/usePagination';
-import { processInChunks } from '@/src/Libs/chunkUtils';
+import { bulkApi } from '@/src/Endpoints/bulkApi';
+import { dedupById } from '@/src/Libs/chunkUtils';
 import { enqueueUploadJob, useUploadJobs } from '@/src/Libs/uploadJobManager';
 
 type ViewMode = 'table' | 'grid';
@@ -428,6 +429,7 @@ export function BooksManager() {
     try {
       await batchApi.touchBatch(id);
       setLastAnchorId(null);
+      setSelectedBookIds(new Set());
       setSelectedBatchId(id);
       // Reset book-level filters so stale search/category doesn't carry over to a different batch
       setSearchQuery('');
@@ -658,11 +660,12 @@ export function BooksManager() {
           revalidateCacheByPrefix('admin:dashboard');
         } catch (error: unknown) {
           const latest = currentBatchRef.current;
-          if (latest) {
+          if (latest && latest.id === activeBatch.id) {
+            const restoredBooks = dedupById([...(latest.books || []), bookToDelete]);
             mutateCurrentBatch({
               ...latest,
-              books: [...(latest.books || []), bookToDelete],
-              book_count: (latest.book_count || 0) + 1,
+              books: restoredBooks,
+              book_count: restoredBooks.length,
             });
           }
           const msg = error instanceof Error ? error.message : 'Failed to delete book';
@@ -671,11 +674,12 @@ export function BooksManager() {
       },
       () => {
         const latest = currentBatchRef.current;
-        if (latest) {
+        if (latest && latest.id === activeBatch.id) {
+          const restoredBooks = dedupById([...(latest.books || []), bookToDelete]);
           mutateCurrentBatch({
             ...latest,
-            books: [...(latest.books || []), bookToDelete],
-            book_count: (latest.book_count || 0) + 1,
+            books: restoredBooks,
+            book_count: restoredBooks.length,
           });
         }
         showToast('Deletion undone', 'success');
@@ -696,10 +700,11 @@ export function BooksManager() {
     const booksToDelete = activeBatch.books?.filter((b) => deleteIdSet.has(b.id)) || [];
 
     // Optimistically remove immediately
+    const remainingBooks = (activeBatch.books || []).filter((b) => !deleteIdSet.has(b.id));
     mutateCurrentBatch({
       ...activeBatch,
-      books: (activeBatch.books || []).filter((b) => !deleteIdSet.has(b.id)),
-      book_count: Math.max(0, (activeBatch.book_count || 0) - count),
+      books: remainingBooks,
+      book_count: remainingBooks.length,
     });
     setSelectedBookIds((prev) => {
       const next = new Set(prev);
@@ -711,28 +716,37 @@ export function BooksManager() {
       `${count} selected book(s)`,
       async () => {
         setIsRemoving(true);
-        const toastId = showToast(`${count} removing processing.`, 'loading');
+        const toastId = showToast(`Removing ${count} book(s)...`, 'loading');
         try {
-          await processInChunks(
-            idsToDelete,
-            10,
-            (id: number) => batchApi.deleteBook(activeBatch.id, id),
-            () => {},
-          );
+          const res = await bulkApi.delete('BOOK', idsToDelete);
           markLocalSave();
-          revalidateCacheByPrefix('admin:batch');
+          revalidateCacheByPrefix('admin:batch:');
+          revalidateCacheByPrefix('admin:batches');
           revalidateCacheByPrefix('admin:dashboard');
-          showToast(`Successfully removed ${count} books`, 'success');
+          revalidateCacheByPrefix('admin:recycle-bin');
+          revalidateCacheByPrefix('public:books');
+          const deletedCount = res?.deleted_count ?? count;
+          const errorCount = res?.error_count ?? 0;
+          if (errorCount > 0) {
+            await Promise.all([refetchCurrentBatch(), refetchBatches()]);
+            showToast(
+              `Removed ${deletedCount} book(s); ${errorCount} failed to delete`,
+              deletedCount > 0 ? 'warning' : 'error',
+            );
+          } else {
+            showToast(`Successfully removed ${deletedCount} book(s)`, 'success');
+          }
         } catch {
           const latest = currentBatchRef.current;
-          if (latest) {
+          if (latest && latest.id === activeBatch.id) {
+            const restoredBooks = dedupById([...(latest.books || []), ...booksToDelete]);
             mutateCurrentBatch({
               ...latest,
-              books: [...(latest.books || []), ...booksToDelete],
-              book_count: (latest.book_count || 0) + count,
+              books: restoredBooks,
+              book_count: restoredBooks.length,
             });
           }
-          showToast('Failed to remove some books', 'error');
+          showToast('Failed to remove selected books', 'error');
         } finally {
           setIsRemoving(false);
           removeToast(toastId);
@@ -740,11 +754,12 @@ export function BooksManager() {
       },
       () => {
         const latest = currentBatchRef.current;
-        if (latest) {
+        if (latest && latest.id === activeBatch.id) {
+          const restoredBooks = dedupById([...(latest.books || []), ...booksToDelete]);
           mutateCurrentBatch({
             ...latest,
-            books: [...(latest.books || []), ...booksToDelete],
-            book_count: (latest.book_count || 0) + count,
+            books: restoredBooks,
+            book_count: restoredBooks.length,
           });
         }
         showToast('Bulk removal undone', 'success');
@@ -783,6 +798,13 @@ export function BooksManager() {
     return opts;
   }, [uniqueCategories, selectedCategory]);
 
+  const selectableBooks = useMemo(
+    () => filteredBooks.filter((b) => b.id >= 0),
+    [filteredBooks],
+  );
+  const allSelectableSelected =
+    selectableBooks.length > 0 && selectableBooks.every((b) => selectedBookIds.has(b.id));
+
   const booksPagination = usePagination<BatchBook>({
     items: filteredBooks,
     pageSize: 10,
@@ -790,6 +812,10 @@ export function BooksManager() {
     pageStorageKey: 'admin:books:page',
   });
   const paginatedBooks = booksPagination.paginatedItems;
+  const paginatedSelectableBooks = useMemo(
+    () => paginatedBooks.filter((b) => b.id >= 0),
+    [paginatedBooks],
+  );
 
   const { setPage: setBooksPage } = booksPagination;
   const prevBookFilterRef = useRef<{
@@ -987,15 +1013,17 @@ export function BooksManager() {
               <button
                 className="admin-btn admin-btn--secondary text-sm"
                 onClick={() => {
-                  if (selectedBookIds.size > 0) {
+                  if (allSelectableSelected || (selectedBookIds.size > 0 && selectableBooks.length === 0)) {
                     setSelectedBookIds(new Set());
                   } else {
-                    setSelectedBookIds(new Set(filteredBooks.map((b) => b.id)));
+                    setSelectedBookIds(new Set(selectableBooks.map((b) => b.id)));
                   }
                 }}
-                disabled={isRemoving}
+                disabled={isRemoving || (selectableBooks.length === 0 && selectedBookIds.size === 0)}
               >
-                {selectedBookIds.size > 0 ? 'Unselect All' : 'Select All'}
+                {allSelectableSelected || (selectedBookIds.size > 0 && selectableBooks.length === 0)
+                  ? 'Unselect All'
+                  : `Select All (${selectableBooks.length})`}
               </button>
               {selectedBookIds.size > 0 && (
                 <button
@@ -1057,14 +1085,14 @@ export function BooksManager() {
                     <th style={{ width: '40px', textAlign: 'center' }}>
                       <input
                         type="checkbox"
-                        checked={paginatedBooks.length > 0 && paginatedBooks.every((b) => selectedBookIds.has(b.id))}
-                        disabled={isRemoving}
+                        checked={paginatedSelectableBooks.length > 0 && paginatedSelectableBooks.every((b) => selectedBookIds.has(b.id))}
+                        disabled={isRemoving || paginatedSelectableBooks.length === 0}
                         onChange={(e) => {
                           const newSelected = new Set(selectedBookIds);
                           if (e.target.checked) {
-                            paginatedBooks.forEach((b) => newSelected.add(b.id));
+                            paginatedSelectableBooks.forEach((b) => newSelected.add(b.id));
                           } else {
-                            paginatedBooks.forEach((b) => newSelected.delete(b.id));
+                            paginatedSelectableBooks.forEach((b) => newSelected.delete(b.id));
                           }
                           setSelectedBookIds(newSelected);
                         }}
@@ -1099,7 +1127,7 @@ export function BooksManager() {
                           <input
                             type="checkbox"
                             checked={isSelected}
-                            disabled={isRemoving}
+                            disabled={isRemoving || book.id < 0}
                             onChange={(e) => {
                               const newSelected = new Set(selectedBookIds);
                               if (e.target.checked) newSelected.add(book.id);
@@ -1150,12 +1178,37 @@ export function BooksManager() {
             <div className="admin-card-grid" style={{ padding: 20 }}>
               {paginatedBooks.map((book) => {
                 const isHighlighted = highlightedId === String(book.id);
+                const isSelected = selectedBookIds.has(book.id);
+                const isPendingUpload = book.id < 0;
                 return (
                   <div
                     key={book.id}
                     data-cache-anchor-id={String(book.id)}
                     className={`admin-grid-card relative ${isHighlighted ? 'ring-2 ring-amber-400 bg-amber-50/40' : ''}`}
+                    style={{ border: isSelected ? '2px solid var(--color-navy)' : undefined }}
                   >
+                    {/* Selection Checkbox */}
+                    <div style={{ position: 'absolute', top: 10, left: 10, zIndex: 10 }}>
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${book.title}`}
+                        checked={isSelected}
+                        disabled={isRemoving || isPendingUpload}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => {
+                          const newSelected = new Set(selectedBookIds);
+                          if (e.target.checked) newSelected.add(book.id);
+                          else newSelected.delete(book.id);
+                          setSelectedBookIds(newSelected);
+                        }}
+                        style={{
+                          width: 18,
+                          height: 18,
+                          cursor: isRemoving || isPendingUpload ? 'not-allowed' : 'pointer',
+                        }}
+                      />
+                    </div>
+
                     {/* Kebab Menu */}
                     <div className="absolute top-2 right-2 z-10">
                       <div className="relative inline-block text-left">

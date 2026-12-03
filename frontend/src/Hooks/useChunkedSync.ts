@@ -1,6 +1,11 @@
 import { useState, useRef, useCallback } from 'react';
-import { referenceApi, SyncDiff, SyncCommitResult } from '@/src/Endpoints/referenceApi';
+import { referenceApi, ResearchReference, SyncDiff, SyncCommitResult } from '@/src/Endpoints/referenceApi';
 import { removeToastExternal, upsertToastExternal } from './useToast';
+
+type SyncQueueItem =
+  | { type: 'create'; data: Partial<ResearchReference> }
+  | { type: 'update'; data: SyncDiff['to_update'][number] }
+  | { type: 'delete'; data: number };
 
 export interface ChunkedSyncState {
   isActive: boolean;
@@ -32,7 +37,7 @@ export function useChunkedSync(onSuccess: () => void) {
   const startSync = async (diff: SyncDiff, applyDeletions: boolean) => {
     isCancelledRef.current = false;
 
-    const queue: { type: 'create' | 'update' | 'delete'; data: any }[] = [
+    const queue: SyncQueueItem[] = [
       ...diff.to_create.map(c => ({ type: 'create' as const, data: c })),
       ...diff.to_update.map(u => ({ type: 'update' as const, data: u })),
       ...(applyDeletions ? diff.to_delete.map(d => ({ type: 'delete' as const, data: d.id })) : [])
@@ -60,9 +65,15 @@ export function useChunkedSync(onSuccess: () => void) {
       if (isCancelledRef.current) break;
 
       const chunk = queue.slice(i, i + CHUNK_SIZE);
-      const toCreate = chunk.filter(x => x.type === 'create').map(x => x.data);
-      const toUpdate = chunk.filter(x => x.type === 'update').map(x => x.data);
-      const toDelete = chunk.filter(x => x.type === 'delete').map(x => x.data);
+      const toCreate = chunk
+        .filter((x): x is Extract<SyncQueueItem, { type: 'create' }> => x.type === 'create')
+        .map(x => x.data);
+      const toUpdate = chunk
+        .filter((x): x is Extract<SyncQueueItem, { type: 'update' }> => x.type === 'update')
+        .map(x => x.data);
+      const toDelete = chunk
+        .filter((x): x is Extract<SyncQueueItem, { type: 'delete' }> => x.type === 'delete')
+        .map(x => x.data);
 
       try {
         const result = await referenceApi.syncCommit({

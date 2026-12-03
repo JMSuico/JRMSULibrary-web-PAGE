@@ -282,7 +282,7 @@ export const initDomObfuscator = () => {
   if (import.meta.env.PROD) {
     const noop = () => {};
     try {
-      (window as any).console = {
+      (window as unknown as { console: Console }).console = {
         ...window.console,
         log: noop,
         warn: noop,
