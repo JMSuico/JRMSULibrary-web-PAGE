@@ -12,7 +12,7 @@ import {
 export interface LinearCurveyDataPoint {
   label: string;
   value: number;
-  [key: string]: any;
+  [key: string]: string | number | undefined;
 }
 
 export interface LinearCurveyChartProps {

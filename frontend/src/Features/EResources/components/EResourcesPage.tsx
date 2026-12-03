@@ -103,7 +103,7 @@ export const EResourcesPage: React.FC = () => {
   }, [searchQuery, sortOrder]);
 
   return (
-    <section id="e-resources" className={`py-section-py-desktop reveal ${isVisible ? 'visible' : ''}`} ref={ref as any}>
+    <section id="e-resources" className={`py-section-py-desktop reveal ${isVisible ? 'visible' : ''}`} ref={ref}>
       <div className="max-w-max-width mx-auto px-4 md:px-gutter">
         <div className="text-center mb-10">
           <h2 className="font-headline-lg font-bold text-4xl mb-4" style={{ color: 'var(--color-primary)', textShadow: '0 2px 8px var(--color-black-alpha-60)' }}>E-Resources</h2>
@@ -140,7 +140,7 @@ export const EResourcesPage: React.FC = () => {
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
               sortOrder={sortOrder}
-              onSortChange={(s) => setSortOrder(s as any)}
+              onSortChange={(s) => setSortOrder(s as 'Folders First' | 'Files First' | 'A-Z' | 'Z-A')}
             />
           </div>
         )}

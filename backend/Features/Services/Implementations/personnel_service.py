@@ -47,3 +47,6 @@ class PersonnelService(IPersonnelService):
             user_id=user_id,
         )
         return self._repo.delete(personnel_id)
+
+    def delete(self, personnel_id: int, user_id: Optional[int] = None) -> bool:
+        return self.delete_personnel(personnel_id, user_id=user_id)

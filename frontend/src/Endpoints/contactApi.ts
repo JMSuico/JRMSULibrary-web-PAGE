@@ -44,9 +44,9 @@ export const contactApi = {
   submitContactMessage: async (data: Partial<ContactMessage>, files?: File[]): Promise<ContactMessage> => {
     if (files && files.length > 0) {
       const formData = new FormData();
-      Object.keys(data).forEach(key => {
-        if ((data as any)[key] !== undefined && (data as any)[key] !== null) {
-          formData.append(key, (data as any)[key]);
+      Object.entries(data).forEach(([key, value]) => {
+        if (value !== undefined && value !== null) {
+          formData.append(key, typeof value === 'string' ? value : JSON.stringify(value));
         }
       });
       files.forEach(file => {

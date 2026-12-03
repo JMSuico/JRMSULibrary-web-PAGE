@@ -276,3 +276,6 @@ class BatchService(IBatchService):
 
         batch.delete()
         return True
+
+    def delete(self, batch_id: int, user_id: Optional[int] = None) -> bool:
+        return self.delete_batch(batch_id, user_id=user_id)

@@ -12,7 +12,7 @@ export interface PieGraphDataPoint {
   name: string;
   value: number;
   color?: string;
-  [key: string]: any;
+  [key: string]: string | number | undefined;
 }
 
 export interface PieGraphChartProps {

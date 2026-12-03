@@ -1,4 +1,6 @@
 # [Layer: Services/Implementations] — user_service.py
+from typing import Optional
+
 from Features.Services.Interfaces.i_user_service import IUserService
 from Features.Repositories.Interfaces.i_user_repository import IUserRepository
 
@@ -21,7 +23,7 @@ class UserService(IUserService):
     def update(self, user_id: int, data: dict):
         return self._repo.update(user_id, data)
 
-    def delete(self, user_id: int) -> bool:
+    def delete(self, user_id: int, actor_user_id: Optional[int] = None) -> bool:
         return self._repo.delete(user_id)
 
     def get_by_email(self, email: str):

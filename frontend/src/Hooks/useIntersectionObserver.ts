@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 
-export function useIntersectionObserver(options = { threshold: 0.1 }) {
+export function useIntersectionObserver<T extends Element = HTMLElement>(options = { threshold: 0.1 }) {
   const [isVisible, setIsVisible] = useState(false);
-  const ref = useRef<Element | null>(null);
+  const ref = useRef<T | null>(null);
 
   useEffect(() => {
     const observer = new IntersectionObserver(([entry]) => {

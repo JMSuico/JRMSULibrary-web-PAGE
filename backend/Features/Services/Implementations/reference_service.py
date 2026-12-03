@@ -1,3 +1,5 @@
+from typing import Optional
+
 from Features.Repositories.Implementations.reference_repository import ResearchReferenceRepository
 from Features.Api.Serializers.reference_serializer import ResearchReferenceSerializer
 from Features.Services.Interfaces.i_reference_service import IResearchReferenceService
@@ -82,6 +84,24 @@ class ResearchReferenceService(IResearchReferenceService):
                 pass
         return True, ResearchReferenceSerializer(updated_ref, context={'request': request}).data
 
+    def delete(self, pk: int, user_id: Optional[int] = None) -> bool:
+        ref = self.repo.get_by_id(pk)
+        if not ref:
+            return False
+
+        snapshot = ResearchReferenceSerializer(ref).data
+        from Features.Repositories.Implementations.recycle_bin_repository import RecycleBinRepository
+
+        RecycleBinRepository().create(
+            original_id=ref.id,
+            source_module='RESEARCH_REF',
+            item_name=str(ref.title or f"Reference {pk}")[:300],
+            data_snapshot=snapshot,
+            user_id=user_id,
+        )
+        self.repo.delete(ref)
+        return True
+
     def delete_reference(self, pk, request=None):
         ref = self.repo.get_by_id(pk)
         if not ref:
@@ -94,7 +114,7 @@ class ResearchReferenceService(IResearchReferenceService):
         RecycleBin.objects.create(
             original_id=ref.id,
             source_module='RESEARCH_REF',
-            item_name=ref.title,
+            item_name=str(ref.title or f"Reference {ref.id}")[:300],
             data_snapshot=snapshot,
             deleted_by=request.user.id if request and request.user.is_authenticated else None
         )
@@ -119,7 +139,7 @@ class ResearchReferenceService(IResearchReferenceService):
                     RecycleBin.objects.create(
                         original_id=ref.id,
                         source_module='RESEARCH_REF',
-                        item_name=ref.title,
+                        item_name=str(ref.title or f"Reference {ref.id}")[:300],
                         data_snapshot=snapshot,
                         deleted_by=user_id
                     )
@@ -257,7 +277,7 @@ class ResearchReferenceService(IResearchReferenceService):
                         RecycleBin.objects.create(
                             original_id=ref.id,
                             source_module='RESEARCH_REF',
-                            item_name=ref.title,
+                            item_name=str(ref.title or f"Reference {ref.id}")[:300],
                             data_snapshot=snapshot,
                             deleted_by=user_id
                         )

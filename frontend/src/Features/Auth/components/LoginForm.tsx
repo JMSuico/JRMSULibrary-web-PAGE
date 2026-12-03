@@ -5,11 +5,22 @@ import { useToast } from '@/src/Hooks/useToast';
 import { ForgotPasswordModal } from '@/src/Features/Auth/components/ForgotPasswordModal';
 import { ensureCsrfToken } from '@/src/Libs/apiClient';
 
-function parseThrottleSeconds(err: any): number {
-  if (typeof err?.retryAfter === 'number' && err.retryAfter > 0) {
-    return Math.ceil(err.retryAfter);
+interface AuthErrorShape {
+  message?: unknown;
+  retryAfter?: unknown;
+  status?: unknown;
+}
+
+function asAuthErrorShape(err: unknown): AuthErrorShape {
+  return typeof err === 'object' && err !== null ? (err as AuthErrorShape) : {};
+}
+
+function parseThrottleSeconds(err: unknown): number {
+  const errObj = asAuthErrorShape(err);
+  if (typeof errObj.retryAfter === 'number' && errObj.retryAfter > 0) {
+    return Math.ceil(errObj.retryAfter);
   }
-  const msg = String(err?.message || '');
+  const msg = String(errObj.message || '');
   const minSecMatch = msg.match(/(\d+)\s*m\s*(\d+)\s*s/i);
   if (minSecMatch) {
     const total = Number(minSecMatch[1]) * 60 + Number(minSecMatch[2]);
@@ -23,8 +34,9 @@ function parseThrottleSeconds(err: any): number {
   return 60;
 }
 
-function getSafeAuthErrorMessage(err: any): string {
-  const msg = typeof err?.message === 'string' ? err.message.trim() : '';
+function getSafeAuthErrorMessage(err: unknown): string {
+  const errObj = asAuthErrorShape(err);
+  const msg = typeof errObj.message === 'string' ? errObj.message.trim() : '';
   if (!msg || msg.startsWith('{') || msg.startsWith('[') || msg.length > 200 || /^HTTP Error \d+$/i.test(msg)) {
     return 'Invalid username or password. Please try again.';
   }
@@ -133,10 +145,11 @@ export function LoginForm() {
       // Force a full page reload to flush any stale SPA state or chunk hashes,
       // especially if the server was recently restarted.
       window.location.href = '/admin';
-    } catch (err: any) {
-      const rawMessage = String(err?.message || '');
+    } catch (err: unknown) {
+      const errObj = asAuthErrorShape(err);
+      const rawMessage = String(errObj.message || '');
       const isThrottled =
-        err?.status === 429 ||
+        errObj.status === 429 ||
         /too many|throttl|rate limit|temporarily locked/i.test(rawMessage);
 
       if (isThrottled) {

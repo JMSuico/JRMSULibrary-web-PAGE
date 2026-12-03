@@ -288,6 +288,7 @@ def update_global_timestamp(sender: Any, **kwargs: Any) -> None:
         "Feedback",
         "GeneratedReport",
         "BatchHistory",
+        "RecycleBin",
         "AIFaqCache",  # EXCLUDE to prevent AI chat questions from triggering admin screen reload storms!
     }
     if sender.__name__ in excluded_models:

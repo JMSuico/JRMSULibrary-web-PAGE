@@ -757,7 +757,6 @@ def _format_services_charter_response(norm: str, live: Dict[str, Any]) -> str:
                     "what services",
                     "services available",
                     "services do you offer",
-                    "printing service",
                     "scanning service",
                     "referral service",
                     "orientation service",
@@ -801,6 +800,17 @@ def _format_services_charter_response(norm: str, live: Dict[str, Any]) -> str:
         "Library log-in/log-out and E-Library accounts (30 hrs/semester) use manual username and password input ONLY on the 1st Floor log-in/log-out system (that existing library login/logout system is separate from this web portal showcasing exclusive Katipunan books, references, and Rizal AI). "
         "Students can print at the library printer (printing fee depends on the staff), students/guests/visitors can connect to 2 free Wi-Fi networks in the library, and students/guests/visitors can request to use computers at the Computer Workstations. "
         "Student online clearance is processed via jrmsu-arms.online."
+    )
+
+
+def _format_facilities_access_response(_norm: str, _live: Dict[str, Any]) -> str:
+    return (
+        "JRMSU Katipunan Campus Library — Facilities, Wi-Fi, Printing, Computer Workstations & Log-In/Log-Out Rules:\n\n"
+        "- Free Wi-Fi: Students, guests, and visitors can connect to 2 free Wi-Fi networks available inside the library.\n"
+        "- Printing Service: Students can print using the library printer; the printing fee depends on the library staff.\n"
+        "- Computer Workstations: Students, guests, and visitors can request to use computers at the Computer Workstations (E-Library allowance is 30 hrs/semester; visit /services for details).\n"
+        "- Library Log-In / Log-Out (Time In / Time Out): Uses ONLY manual username and password input on the 1st Floor log-in/log-out system (manual entry only). "
+        "That existing in-house log-in/log-out system is separate from this web portal, which exclusively provides the Rizal AI assistant and JRMSU Katipunan Campus books, E-Resources, and research references."
     )
 
 
@@ -928,7 +938,6 @@ _SECTION_STRATEGIES: Tuple[_SectionStrategy, ...] = (
             "what services",
             "services available",
             "services do you offer",
-            "printing service",
             "scanning service",
             "referral service",
             "orientation service",
@@ -953,6 +962,58 @@ _SECTION_STRATEGIES: Tuple[_SectionStrategy, ...] = (
             frozenset({"services", "list"}),
         ),
         builder=_format_services_charter_response,
+    ),
+    _SectionStrategy(
+        section_id="facilities_access",
+        phrases=(
+            "free wifi",
+            "free wi fi",
+            "wi fi",
+            "library wifi",
+            "library wi fi",
+            "printing fee",
+            "print fee",
+            "library printer",
+            "printing service",
+            "can i print",
+            "where can i print",
+            "how to print",
+            "where to print",
+            "print here",
+            "print document",
+            "print documents",
+            "time in",
+            "time out",
+            "log in",
+            "log out",
+            "use computers",
+            "use a computer",
+            "use the computer",
+            "use the computers",
+            "computer workstation",
+            "computer workstations",
+        ),
+        token_groups=(
+            frozenset({"wifi"}),
+            frozenset({"wi", "fi"}),
+            frozenset({"printer"}),
+            frozenset({"printing"}),
+            frozenset({"print", "here"}),
+            frozenset({"print", "fee"}),
+            frozenset({"login"}),
+            frozenset({"logout"}),
+            frozenset({"time", "in"}),
+            frozenset({"time", "out"}),
+            frozenset({"log", "in"}),
+            frozenset({"log", "out"}),
+            frozenset({"computer", "use"}),
+            frozenset({"computers", "use"}),
+            frozenset({"computer", "library"}),
+            frozenset({"computers", "library"}),
+            frozenset({"computer", "workstation"}),
+            frozenset({"computer", "workstations"}),
+        ),
+        builder=_format_facilities_access_response,
     ),
     _SectionStrategy(
         section_id="administration",

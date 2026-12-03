@@ -3,6 +3,7 @@ import { contactApi } from '@/src/Endpoints/contactApi';
 import { feedbackApi } from '@/src/Endpoints/feedbackApi';
 import { StarRating } from '@/src/Components/Shared/StarRating';
 import { X, Send, MessageCircle } from 'lucide-react';
+import { getErrorMessage } from '@/src/Libs/chunkUtils';
 
 type ChatState = 'idle' | 'email' | 'reservation' | 'rating' | 'success';
 
@@ -75,10 +76,11 @@ export const RizalChatBubble: React.FC = () => {
         });
       }
       setChatState('success');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      const isRateLimit = err.message?.toLowerCase().includes('throttle') || err.message?.toLowerCase().includes('too many');
-      const errorMessage = isRateLimit ? 'You have sent multiple requests! Please try again later.' : (err.message || 'Failed to send message. Please try again later.');
+      const rawMessage = getErrorMessage(err, 'Failed to send message. Please try again later.');
+      const isRateLimit = rawMessage.toLowerCase().includes('throttle') || rawMessage.toLowerCase().includes('too many');
+      const errorMessage = isRateLimit ? 'You have sent multiple requests! Please try again later.' : rawMessage;
       alert(errorMessage);
     } finally {
       setLoading(false);

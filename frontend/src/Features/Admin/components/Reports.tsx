@@ -18,7 +18,7 @@ import { PAGE_SIZE_OPTIONS } from '@/src/Hooks/usePagination';
 import { useUndoDelete } from '@/src/Hooks/useUndoDelete';
 import { usePdfExport } from '@/src/Hooks/usePdfExport';
 import { UndoDeleteToast } from '@/src/Components/Shared/UndoDeleteToast';
-import { processInChunks } from '@/src/Libs/chunkUtils';
+import { bulkApi } from '@/src/Endpoints/bulkApi';
 
 const CSV_FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
 const CSV_TRIMMED_FORMULA_PREFIX_RE = /^[=+\-@]/;
@@ -175,14 +175,15 @@ export function Reports() {
   const handleBulkDeleteReports = () => {
     if (selectedReportIds.size === 0) return;
     captureNow();
-    const idsToDelete = Array.from(selectedReportIds);
+    const idsToDelete = Array.from<number>(selectedReportIds);
+    const deleteIdSet = new Set(idsToDelete);
     const count = idsToDelete.length;
-    const reportsToDelete = historyDataRef.current.results.filter((h) => selectedReportIds.has(h.id));
+    const reportsToDelete = historyDataRef.current.results.filter((h) => deleteIdSet.has(h.id));
 
     // Optimistically hide
     mutateHistory({
       total: Math.max(0, historyDataRef.current.total - count),
-      results: historyDataRef.current.results.filter((h) => !selectedReportIds.has(h.id)),
+      results: historyDataRef.current.results.filter((h) => !deleteIdSet.has(h.id)),
     });
     setSelectedReportIds(new Set());
 
@@ -190,25 +191,38 @@ export function Reports() {
       `${count} selected report(s)`,
       async () => {
         setIsRemoving(true);
-        const toastId = showToast(`${count} removing processing.`, 'loading');
+        const toastId = showToast(`Removing ${count} report(s)...`, 'loading');
         try {
-          await processInChunks(idsToDelete, 10, (id: number) => reportApi.deleteReport(id), () => {});
+          const res = await bulkApi.delete('REPORT', idsToDelete);
           markLocalSave();
           revalidateCacheByPrefix('admin:reports');
-          showToast(`Removed ${count} reports successfully`, 'success');
+          revalidateCacheByPrefix('admin:recycle-bin');
+          const deletedCount = res?.deleted_count ?? count;
+          const errorCount = res?.error_count ?? 0;
+          await fetchHistory();
+          if (errorCount > 0) {
+            showToast(
+              `Moved ${deletedCount} report(s) to Recycle Bin; ${errorCount} failed`,
+              deletedCount > 0 ? 'warning' : 'error',
+            );
+          } else {
+            showToast(`Moved ${deletedCount} report(s) to Recycle Bin`, 'success');
+          }
           restoreNow();
         } catch {
           await fetchHistory();
-          showToast('Failed to permanently remove some reports', 'error');
+          showToast('Failed to remove selected reports', 'error');
         } finally {
           setIsRemoving(false);
           removeToast(toastId);
         }
       },
       () => {
+        const existingIds = new Set(historyDataRef.current.results.map((h) => h.id));
+        const restored = reportsToDelete.filter((h) => !existingIds.has(h.id));
         mutateHistory({
-          total: historyDataRef.current.total + reportsToDelete.length,
-          results: [...historyDataRef.current.results, ...reportsToDelete].sort(
+          total: historyDataRef.current.total + restored.length,
+          results: [...historyDataRef.current.results, ...restored].sort(
             (a, b) => new Date(b.generated_at).getTime() - new Date(a.generated_at).getTime(),
           ),
         });

@@ -260,6 +260,9 @@ class ContactService(ContactServiceInterface):
             return True
         return False
 
+    def delete(self, message_id: int, user_id: Optional[int] = None) -> bool:
+        return self.delete_message(message_id, user_id=user_id)
+
     def upload_attachment(self, file) -> dict:
         import os
         import uuid

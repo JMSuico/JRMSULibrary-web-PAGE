@@ -42,13 +42,13 @@ export interface PaginatedReferences {
 
 export interface BulkImportResult {
   imported: number;
-  errors: { row: number; title: string; error: any }[];
+  errors: { row: number; title: string; error: unknown }[];
   total_submitted: number;
 }
 
 export interface SyncDiff {
   to_create: Partial<ResearchReference>[];
-  to_update: (Partial<ResearchReference> & { id: number; changes: Record<string, [any, any]> })[];
+  to_update: (Partial<ResearchReference> & { id: number; changes: Record<string, [unknown, unknown]> })[];
   to_delete: Pick<ResearchReference, 'id' | 'title' | 'author' | 'department'>[];
   unchanged: number;
 }
@@ -57,7 +57,7 @@ export interface SyncCommitResult {
   created: number;
   updated: number;
   deleted: number;
-  errors: { row?: number; id?: number; title?: string; error: any }[];
+  errors: { row?: number; id?: number; title?: string; error: unknown }[];
 }
 
 export const referenceApi = {

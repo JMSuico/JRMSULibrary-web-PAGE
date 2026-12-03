@@ -54,9 +54,10 @@ export function usePdfExport() {
       
       pdf.save(`${filenamePrefix}-${periodStr}-${new Date().toISOString().slice(0, 10)}.pdf`);
       showToast('PDF downloaded successfully', 'success');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      showToast('Failed to generate PDF: ' + err.message, 'error');
+      const msg = err instanceof Error ? err.message : 'Unexpected PDF export error';
+      showToast('Failed to generate PDF: ' + msg, 'error');
     } finally {
       if (clone && document.body.contains(clone)) {
         document.body.removeChild(clone);

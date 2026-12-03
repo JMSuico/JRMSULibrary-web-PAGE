@@ -16,6 +16,8 @@ class RecycleBin(models.Model):
         ('CONTACT_MSG', 'Contact Messages'),
         ('REPORT', 'Generated Reports'),
         ('RESEARCH_REF', 'Research References'),
+        ('PERSONNEL', 'Library Personnel'),
+        ('USER', 'User Accounts'),
     )
 
     original_id = models.IntegerField()

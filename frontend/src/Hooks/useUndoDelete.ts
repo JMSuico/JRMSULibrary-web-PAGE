@@ -1,6 +1,6 @@
 // [Layer: Hooks] — useUndoDelete.ts
 // Provides a 3-second undo window before executing a permanent delete action.
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 
 export function useUndoDelete() {
   const [undoState, setUndoState] = useState<{
@@ -13,6 +13,28 @@ export function useUndoDelete() {
   const intervalRef = useRef<NodeJS.Timeout | null>(null);
   const deleteActionRef = useRef<(() => void) | null>(null);
   const onUndoRef = useRef<(() => void) | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (timeoutRef.current) {
+        clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
+      }
+      if (intervalRef.current) {
+        clearInterval(intervalRef.current);
+        intervalRef.current = null;
+      }
+      if (deleteActionRef.current) {
+        const pendingDelete = deleteActionRef.current;
+        deleteActionRef.current = null;
+        onUndoRef.current = null;
+        pendingDelete();
+      }
+    };
+  }, []);
 
   const triggerDelete = useCallback((itemName: string, onExecuteDelete: () => void, onUndoLocal: () => void) => {
     // Flush any previous pending deletion immediately so rapid consecutive deletes never leak prior items
@@ -33,12 +55,24 @@ export function useUndoDelete() {
     deleteActionRef.current = onExecuteDelete;
     onUndoRef.current = onUndoLocal;
 
-    setUndoState({ isOpen: true, itemName, countdown: 3 });
+    if (isMountedRef.current) {
+      setUndoState({ isOpen: true, itemName, countdown: 3 });
+    }
 
     intervalRef.current = setInterval(() => {
+      if (!isMountedRef.current) {
+        if (intervalRef.current) {
+          clearInterval(intervalRef.current);
+          intervalRef.current = null;
+        }
+        return;
+      }
       setUndoState(prev => {
         if (!prev || prev.countdown <= 1) {
-          clearInterval(intervalRef.current!);
+          if (intervalRef.current) {
+            clearInterval(intervalRef.current);
+            intervalRef.current = null;
+          }
           return null;
         }
         return { ...prev, countdown: prev.countdown - 1 };
@@ -46,43 +80,68 @@ export function useUndoDelete() {
     }, 1000);
 
     timeoutRef.current = setTimeout(() => {
-      if (deleteActionRef.current) {
-        deleteActionRef.current();
+      timeoutRef.current = null;
+      if (intervalRef.current) {
+        clearInterval(intervalRef.current);
+        intervalRef.current = null;
       }
-      setUndoState(null);
+      if (deleteActionRef.current) {
+        const pendingDelete = deleteActionRef.current;
+        deleteActionRef.current = null;
+        onUndoRef.current = null;
+        pendingDelete();
+      }
+      if (isMountedRef.current) {
+        setUndoState(null);
+      }
     }, 3000);
   }, []);
 
   const executeNow = useCallback(() => {
-    if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    if (intervalRef.current) clearInterval(intervalRef.current);
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+    if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
+    }
 
     if (deleteActionRef.current) {
-      deleteActionRef.current();
+      const pendingDelete = deleteActionRef.current;
+      deleteActionRef.current = null;
+      onUndoRef.current = null;
+      pendingDelete();
+    } else {
+      onUndoRef.current = null;
     }
-    
-    timeoutRef.current = null;
-    intervalRef.current = null;
-    deleteActionRef.current = null;
-    onUndoRef.current = null;
-    
-    setUndoState(null);
+
+    if (isMountedRef.current) {
+      setUndoState(null);
+    }
   }, []);
 
   const cancelDelete = useCallback(() => {
-    if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    if (intervalRef.current) clearInterval(intervalRef.current);
-    
-    if (onUndoRef.current) {
-      onUndoRef.current(); // Restore in local UI state
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
     }
-    
-    timeoutRef.current = null;
-    intervalRef.current = null;
+    if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
+    }
+
+    const pendingUndo = onUndoRef.current;
     deleteActionRef.current = null;
     onUndoRef.current = null;
-    
-    setUndoState(null);
+
+    if (pendingUndo) {
+      pendingUndo(); // Restore in local UI state
+    }
+
+    if (isMountedRef.current) {
+      setUndoState(null);
+    }
   }, []);
 
   return { undoState, triggerDelete, cancelDelete, executeNow };

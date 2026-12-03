@@ -14,6 +14,7 @@ import { useExcelParser, ParsedSheet, ExcelParseResult } from '@/src/Hooks/useEx
 import { referenceApi, SyncCommitResult, SyncDiff } from '@/src/Endpoints/referenceApi';
 import { useToast } from '@/src/Hooks/useToast';
 import { ChunkedSyncState } from '@/src/Hooks/useChunkedSync';
+import { getErrorMessage } from '@/src/Libs/chunkUtils';
 
 interface ExcelUploadModalProps {
   onClose: () => void;
@@ -70,8 +71,8 @@ export function ExcelUploadModal({ onClose, syncState, startSync, cancelSync }: 
         const result = await parseFile(file);
         setParseResult(result);
         setStep('preview');
-      } catch (err: any) {
-        showToast(err.message || 'Failed to parse file.', 'error');
+      } catch (err: unknown) {
+        showToast(getErrorMessage(err, 'Failed to parse file.'), 'error');
       } finally {
         setIsParsing(false);
       }
@@ -112,8 +113,8 @@ export function ExcelUploadModal({ onClose, syncState, startSync, cancelSync }: 
       const diff = await referenceApi.syncPreview(records);
       setLocalSyncDiff(diff);
       setStep('diff');
-    } catch (err: any) {
-      showToast(err.message || 'Failed to analyze records.', 'error');
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, 'Failed to analyze records.'), 'error');
     } finally {
       setIsAnalyzing(false);
     }
@@ -125,8 +126,8 @@ export function ExcelUploadModal({ onClose, syncState, startSync, cancelSync }: 
       await startSync(syncDiff, applyDeletions);
       // We don't close here, we let the background sync toast handle it,
       // and the step will automatically become 'result' when done via the useEffect.
-    } catch (err: any) {
-      showToast(err.message || 'Failed to start sync.', 'error');
+    } catch (err: unknown) {
+      showToast(getErrorMessage(err, 'Failed to start sync.'), 'error');
     }
   };
 

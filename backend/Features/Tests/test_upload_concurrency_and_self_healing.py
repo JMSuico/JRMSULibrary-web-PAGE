@@ -522,5 +522,177 @@ class TestStartupSignalsMediaAndBatchOptimization(unittest.TestCase):
         self.assertEqual(serialized["book_count"], 7)
 
 
+@unittest.skipUnless(HAS_DJANGO_AND_PIL, "Requires backend runtime with Django and Pillow installed")
+class TestBulkDeleteRecycleBinIntegrity(unittest.TestCase):
+    """Wave 1 TDD regressions for uniform bulk delete, RecycleBin truncation/signals, and RBAC sync execution."""
+
+    def test_tasks_all_12_entity_services_support_uniform_delete(self) -> None:
+        import inspect
+        from Features.Api.Controllers.bulk_controller import ALLOWED_ENTITY_TYPES
+        from Features.Services.Implementations.tasks import get_service_for_type
+
+        expected_types = {
+            "USER",
+            "PERSONNEL",
+            "ERESOURCE_DEPT",
+            "ERESOURCE_FILE",
+            "GALLERY",
+            "CMS_LINK",
+            "CMS_FILE",
+            "CONTACT",
+            "BATCH",
+            "REPORT",
+            "RESEARCH_REF",
+            "BOOK",
+        }
+        self.assertEqual(set(ALLOWED_ENTITY_TYPES), expected_types)
+        self.assertEqual(len(ALLOWED_ENTITY_TYPES), 12)
+
+        for entity_type in sorted(expected_types):
+            with self.subTest(entity_type=entity_type):
+                service = get_service_for_type(entity_type)
+                self.assertIsNotNone(service, f"get_service_for_type({entity_type!r}) returned None")
+                delete_fn = getattr(service, "delete", None)
+                self.assertTrue(
+                    callable(delete_fn),
+                    f"{entity_type} service {type(service).__name__} must expose a callable .delete(...) method",
+                )
+                sig = inspect.signature(delete_fn)
+                self.assertGreaterEqual(
+                    len(sig.parameters),
+                    1,
+                    f"{entity_type} service .delete(...) must accept at least an item ID parameter",
+                )
+
+    def test_recycle_bin_create_truncates_overlong_500_char_item_name(self) -> None:
+        from Features.Repositories.Implementations import recycle_bin_repository as rbr_mod
+
+        created_calls: list[dict] = []
+
+        def _fake_create(**kwargs):
+            if len(kwargs.get("item_name", "")) > 300:
+                raise ValueError("value too long for type character varying(300)")
+            created_calls.append(kwargs)
+            return SimpleNamespace(id=1, **kwargs)
+
+        with patch.object(rbr_mod.RecycleBin, "objects") as mock_objects:
+            mock_objects.create.side_effect = _fake_create
+            record = rbr_mod.RecycleBinRepository().create(
+                original_id=1,
+                source_module="RESEARCH_REF",
+                item_name="X" * 500,
+                data_snapshot={"id": 1, "title": "X" * 500},
+            )
+
+        self.assertEqual(len(created_calls), 1)
+        self.assertLessEqual(len(created_calls[0]["item_name"]), 300)
+        self.assertGreater(len(created_calls[0]["item_name"]), 0)
+        self.assertLessEqual(len(record.item_name), 300)
+
+    def test_recycle_bin_excluded_from_global_timestamp_signal(self) -> None:
+        from Features.Data.Models import RecycleBin
+        from Features.signals import update_global_timestamp
+
+        with patch("Features.signals.transaction.on_commit") as mock_on_commit:
+            update_global_timestamp(sender=RecycleBin, instance=SimpleNamespace(id=1))
+            mock_on_commit.assert_not_called()
+
+    def test_personnel_recycle_bin_restore_strips_computed_photo_version(self) -> None:
+        from Features.Repositories.Implementations import recycle_bin_repository as rbr_mod
+
+        allowed_personnel_fields = {"name", "title", "photo", "order"}
+
+        def _strict_personnel_create(**kwargs):
+            unexpected = set(kwargs.keys()) - allowed_personnel_fields
+            if unexpected:
+                raise TypeError(f"Personnel() got unexpected keyword arguments: {sorted(unexpected)}")
+            return SimpleNamespace(id=55, **kwargs)
+
+        snapshot_item = SimpleNamespace(
+            id=88,
+            source_module="PERSONNEL",
+            data_snapshot={
+                "id": 5,
+                "name": "Jane",
+                "title": "Staff",
+                "photo_version": "123456",
+            },
+        )
+
+        with patch.object(rbr_mod.Personnel, "objects") as mock_personnel_objects:
+            mock_personnel_objects.create.side_effect = _strict_personnel_create
+            restored = rbr_mod.RecycleBinRepository().restore_entity(snapshot_item)
+
+        self.assertTrue(
+            restored,
+            "Restoring PERSONNEL snapshot must pop computed 'photo_version' before Personnel.objects.create(**snap)",
+        )
+        mock_personnel_objects.create.assert_called_once()
+        create_kwargs = mock_personnel_objects.create.call_args.kwargs
+        self.assertNotIn("photo_version", create_kwargs)
+        self.assertNotIn("id", create_kwargs)
+        self.assertEqual(create_kwargs.get("name"), "Jane")
+        self.assertEqual(create_kwargs.get("title"), "Staff")
+
+    def test_bulk_controller_permits_librarian_account_and_executes_synchronously(self) -> None:
+        from rest_framework.test import APIClient
+        from Features.Api.Controllers import bulk_controller as bulk_mod
+        from Features.Data.Models import Account
+        from Features.Services.Implementations import tasks as tasks_mod
+
+        class _FakeBulkDeleteService:
+            def __init__(self) -> None:
+                self.deleted: list[tuple[object, object]] = []
+
+            def delete(self, item_id, user_id=None) -> bool:
+                self.deleted.append((item_id, user_id))
+                return True
+
+        fake_service = _FakeBulkDeleteService()
+        librarian_user = Account(
+            id=77,
+            username="librarian_bulk_test",
+            is_librarian=True,
+            is_staff=False,
+            is_superuser=False,
+            is_active=True,
+        )
+
+        client = APIClient()
+        client.force_authenticate(user=librarian_user)
+
+        patches = [
+            patch.object(tasks_mod, "get_service_for_type", return_value=fake_service),
+            patch("django.db.transaction.atomic", side_effect=lambda *a, **kw: nullcontext()),
+        ]
+        if hasattr(bulk_mod, "get_service_for_type"):
+            patches.append(patch.object(bulk_mod, "get_service_for_type", return_value=fake_service))
+
+        with patches[0], patches[1]:
+            if len(patches) > 2:
+                with patches[2]:
+                    response = client.post(
+                        "/api/system/bulk-actions/delete/",
+                        data={"type": "PERSONNEL", "ids": [10, 11]},
+                        format="json",
+                        HTTP_HOST="localhost",
+                    )
+            else:
+                response = client.post(
+                    "/api/system/bulk-actions/delete/",
+                    data={"type": "PERSONNEL", "ids": [10, 11]},
+                    format="json",
+                    HTTP_HOST="localhost",
+                )
+
+        self.assertEqual(
+            response.status_code,
+            200,
+            f"Bulk delete must permit is_librarian=True, is_staff=False and complete synchronously with 200 OK (got {response.status_code}: {getattr(response, 'data', None)})",
+        )
+        self.assertGreaterEqual(response.data.get("deleted_count", 0), 2)
+        self.assertEqual([item_id for item_id, _ in fake_service.deleted], [10, 11])
+
+
 if __name__ == "__main__":
     unittest.main()

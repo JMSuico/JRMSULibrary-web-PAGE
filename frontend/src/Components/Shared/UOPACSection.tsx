@@ -5,7 +5,7 @@ export const UOPACSection: React.FC = () => {
   const [ref, isVisible] = useIntersectionObserver({ threshold: 0.1 });
 
   return (
-    <section id="uopac" className={`py-section-py-desktop reveal ${isVisible ? 'visible' : ''}`} ref={ref as any}>
+    <section id="uopac" className={`py-section-py-desktop reveal ${isVisible ? 'visible' : ''}`} ref={ref}>
       <div className="max-w-max-width mx-auto px-4 md:px-gutter">
         <div
           className="p-12 bg-transparent"

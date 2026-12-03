@@ -20,7 +20,7 @@ export const FeedbackSection: React.FC = () => {
     <section
       id="feedback"
       className={`py-section-py-desktop reveal ${isVisible ? 'visible' : ''}`}
-      ref={ref as any}
+      ref={ref}
     >
       <div className="max-w-max-width mx-auto px-4 md:px-gutter">
         <div className="rounded-3xl p-8 md:p-12 shadow-2xl border border-gold-light/20" style={{ background: 'var(--color-navy-alpha-90)', backdropFilter: 'blur(8px)' }}>

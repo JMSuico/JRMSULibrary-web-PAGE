@@ -71,7 +71,7 @@ class EResourceFileAdmin(admin.ModelAdmin):
     search_fields = ['name', 'keywords', 'summary']
     actions = ['extract_document_knowledge_action']
 
-    @admin.action(description="⚡ Extract / Re-extract AI Document Knowledge (OCR)")
+    @admin.action(description="Extract / Re-extract AI Document Knowledge (OCR)")
     def extract_document_knowledge_action(self, request, queryset):
         from Features.management.commands.extract_file_knowledge import process_single_eresource_file
         success_count = 0
@@ -88,7 +88,7 @@ class ResearchReferenceAdmin(admin.ModelAdmin):
     search_fields = ['title', 'author', 'abstract', 'methodology', 'findings_conclusion']
     actions = ['extract_thesis_knowledge_action']
 
-    @admin.action(description="⚡ Extract / Re-extract AI Thesis Knowledge (OCR)")
+    @admin.action(description="Extract / Re-extract AI Thesis Knowledge (OCR)")
     def extract_thesis_knowledge_action(self, request, queryset):
         from Features.management.commands.extract_file_knowledge import process_single_research_reference
         success_count = 0

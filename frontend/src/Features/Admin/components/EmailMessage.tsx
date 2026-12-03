@@ -144,6 +144,7 @@ export function EmailMessage() {
   const [viewMessageModal, setViewMessageModal] = useState<ContactMessage | null>(null);
   const [actionLoading, setActionLoading] = useState<{ id: number; action: string } | null>(null);
   const [isDraftingAI, setIsDraftingAI] = useState(false);
+  const draftAbortRef = useRef<AbortController | null>(null);
   const [roomAvailability, setRoomAvailability] = useState<Record<string, boolean>>(() =>
     normalizeRoomAvailability(),
   );
@@ -229,27 +230,66 @@ export function EmailMessage() {
     }
   };
 
+  const closeReplyModal = () => {
+    if (draftAbortRef.current) {
+      draftAbortRef.current.abort();
+      draftAbortRef.current = null;
+    }
+    setIsDraftingAI(false);
+    setReplyModal(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (draftAbortRef.current) {
+        draftAbortRef.current.abort();
+        draftAbortRef.current = null;
+      }
+    };
+  }, []);
+
   const handleAutoDraftReply = async () => {
     if (!replyModal) return;
+
+    if (draftAbortRef.current) {
+      draftAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    draftAbortRef.current = controller;
+
+    const targetMessage = replyModal.message;
     setIsDraftingAI(true);
     try {
-      const res = await aiApi.draftReply({
-        sender_name: replyModal.message.name,
-        sender_email: replyModal.message.email,
-        subject: replyModal.message.subject,
-        message_text: replyModal.message.message,
-        inquiry_type: replyModal.message.message_type,
-      });
+      const res = await aiApi.draftReply(
+        {
+          sender_name: targetMessage.name,
+          sender_email: targetMessage.email,
+          subject: targetMessage.subject,
+          message_text: targetMessage.message,
+          inquiry_type: targetMessage.message_type,
+        },
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
       if (res && res.draft) {
         setReplyModal((prev) => (prev ? { ...prev, body: res.draft } : null));
         showToast('AI reply draft generated!', 'success');
       }
-    } catch {
-      const fallback = `Dear ${replyModal.message.name || 'Patron'},\n\nThank you for reaching out to the JRMSU Katipunan Campus Library regarding "${replyModal.message.subject || 'your inquiry'}".\n\nWe have received your message and are available to assist you. The library is open Monday through Friday, 8:00 AM to 5:00 PM.\n\nWarm regards,\nJRMSU-Katipunan Campus Library Staff`;
+    } catch (err: unknown) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError')
+      ) {
+        return;
+      }
+      const fallback = `Dear ${targetMessage.name || 'Patron'},\n\nThank you for reaching out to the JRMSU Katipunan Campus Library regarding "${targetMessage.subject || 'your inquiry'}".\n\nWe have received your message and are available to assist you. The library is open Monday through Friday, 7:00 AM to 7:00 PM.\n\nWarm regards,\nJRMSU-Katipunan Campus Library Staff`;
       setReplyModal((prev) => (prev ? { ...prev, body: fallback } : null));
       showToast('Generated standard response draft', 'info');
     } finally {
-      setIsDraftingAI(false);
+      if (draftAbortRef.current === controller) {
+        draftAbortRef.current = null;
+        setIsDraftingAI(false);
+      }
     }
   };
 
@@ -465,16 +505,27 @@ export function EmailMessage() {
           setIsRemoving(true);
           const toastId = showToast(`${msgsToDelete.length} items processing in background...`, 'loading');
           try {
-            await bulkApi.delete('CONTACT', idsToDelete);
+            const res = await bulkApi.delete('CONTACT', idsToDelete);
+            const deletedCount = res?.deleted_count ?? msgsToDelete.length;
+            const errorCount = res?.error_count ?? 0;
             setSelectedIds(new Set());
             markLocalSave();
             revalidateCacheByPrefix('admin:email');
             revalidateCacheByPrefix('admin:dashboard');
-            showToast(`${msgsToDelete.length} messages successfully queued for deletion`, 'success');
+            await refetch(true);
+            if (errorCount > 0) {
+              const firstError = res?.errors?.[0] ? ` (${res.errors[0]})` : '';
+              showToast(
+                `Deleted ${deletedCount} message(s); ${errorCount} failed${firstError}`,
+                deletedCount > 0 ? 'warning' : 'error',
+              );
+            } else {
+              showToast(`${deletedCount} message(s) deleted successfully`, 'success');
+            }
             restoreNow();
           } catch {
             mutate([...messagesRef.current, ...msgsToDelete]);
-            showToast('Failed to queue deletion', 'error');
+            showToast('Failed to delete selected messages', 'error');
           } finally {
             setIsRemoving(false);
             removeToast(toastId);
@@ -1080,7 +1131,7 @@ export function EmailMessage() {
 
       {/* SMTP Reply Modal */}
       {replyModal && createPortal(
-        <div className="fixed backdrop-blur-sm inset-0 bg-black/60 flex items-center justify-center z-[9999] p-4 animate-modal-overlay" onClick={() => !isSendingReply && setReplyModal(null)}>
+        <div className="fixed backdrop-blur-sm inset-0 bg-black/60 flex items-center justify-center z-[9999] p-4 animate-modal-overlay" onClick={() => !isSendingReply && closeReplyModal()}>
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden" onClick={(e) => e.stopPropagation()}>
             <div className="bg-gradient-to-r from-green-600 to-emerald-500 p-5 flex justify-between items-start">
               <div>
@@ -1090,7 +1141,7 @@ export function EmailMessage() {
                 <p className="text-green-100 text-sm mt-1">Sending via katipunan.library@jrmsu.edu.ph</p>
               </div>
               {!isSendingReply && (
-                <button onClick={() => setReplyModal(null)} className="text-green-100 hover:text-white" aria-label="Close">&times;</button>
+                <button onClick={closeReplyModal} className="text-green-100 hover:text-white" aria-label="Close">&times;</button>
               )}
             </div>
             <div className="p-5">
@@ -1205,7 +1256,7 @@ export function EmailMessage() {
             </div>
             <div className="p-4 border-t border-gray-100 flex justify-end gap-3">
               <button
-                onClick={() => setReplyModal(null)}
+                onClick={closeReplyModal}
                 className="admin-btn admin-btn--secondary"
               >
                 Cancel
@@ -1226,7 +1277,7 @@ export function EmailMessage() {
                   captureNow();
                   setSelectedMessageId(emailPayload.id);
                   setLastAnchorId(String(emailPayload.id));
-                  setReplyModal(null);
+                  closeReplyModal();
 
                   const sendId = Math.random().toString(36).substring(7);
                   setBackgroundSends((prev) => [...prev, { id: sendId, email: emailPayload.email }]);

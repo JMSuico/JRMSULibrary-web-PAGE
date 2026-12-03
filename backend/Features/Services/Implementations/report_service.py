@@ -59,6 +59,9 @@ class ReportService(IReportService):
 
         return self._repo.delete_report(report_id)
 
+    def delete(self, report_id: int, user_id: Optional[int] = None) -> bool:
+        return self.delete_report(report_id, user_id=user_id)
+
     @staticmethod
     def bump_dashboard_summary_version() -> None:
         """Invalidate cached dashboard summary snapshots after domain writes."""

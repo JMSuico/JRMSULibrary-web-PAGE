@@ -61,5 +61,23 @@ class NewlyAcquiredBookService(INewlyAcquiredBookService):
             ImageOptimizerHelper.ensure_thumbnail_for_field(book.cover_image)
         return book
 
-    def delete_book(self, book_id: int) -> bool:
+    def delete(self, book_id: int, user_id: Optional[int] = None) -> bool:
+        book = self._repo.get_by_id(book_id)
+        if not book:
+            return False
+
+        from Features.Api.Serializers.cms_serializers import NewlyAcquiredBookSerializer
+        from Features.Repositories.Implementations.recycle_bin_repository import RecycleBinRepository
+
+        snapshot = NewlyAcquiredBookSerializer(book).data
+        RecycleBinRepository().create(
+            original_id=book_id,
+            source_module='BOOKS',
+            item_name=str(getattr(book, 'title', None) or f"Book {book_id}")[:300],
+            data_snapshot=snapshot,
+            user_id=user_id,
+        )
         return self._repo.delete(book_id)
+
+    def delete_book(self, book_id: int, user_id: Optional[int] = None) -> bool:
+        return self.delete(book_id, user_id=user_id)

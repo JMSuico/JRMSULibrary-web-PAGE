@@ -202,12 +202,18 @@ class AIViewSet(viewsets.ViewSet):
             'inquiry_type': bleach.clean(str(request.data.get('inquiry_type', 'general'))).strip()
         }
         idempotency_key = self._extract_explicit_idempotency_key(request)
+        if not idempotency_key:
+            raw_material = "|".join([
+                message_data['sender_name'],
+                message_data['sender_email'],
+                message_data['subject'],
+                message_data['message_text'],
+                message_data['inquiry_type'],
+            ])
+            idempotency_key = f"draft_reply:{hashlib.sha256(raw_material.encode('utf-8')).hexdigest()}"
 
         try:
-            if idempotency_key:
-                draft = self.service.generate_email_reply_draft(message_data, idempotency_key=idempotency_key)
-            else:
-                draft = self.service.generate_email_reply_draft(message_data)
+            draft = self.service.generate_email_reply_draft(message_data, idempotency_key=idempotency_key)
             return Response({'draft': draft}, status=status.HTTP_200_OK)
         except Exception as e:
             return Response({'error': f'Failed to generate draft: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

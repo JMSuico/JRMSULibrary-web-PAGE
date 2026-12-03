@@ -7,7 +7,8 @@ import { useUndoDelete } from '@/src/Hooks/useUndoDelete';
 import { UndoDeleteToast } from '@/src/Components/Shared/UndoDeleteToast';
 import { useCachedQuery, revalidateCacheByPrefix } from '@/src/Hooks/useCachedQuery';
 import { useModalSafeCmsSync, usePersistentState, useScrollRestoration } from '@/src/Hooks';
-import { processInChunks } from '@/src/Libs/chunkUtils';
+import { bulkApi } from '@/src/Endpoints/bulkApi';
+import { dedupById, processInChunks } from '@/src/Libs/chunkUtils';
 
 type ArchiveType = 'batches' | 'reports';
 type ArchivedReportsResponse = Awaited<ReturnType<typeof reportApi.getArchivedReports>>;
@@ -26,7 +27,7 @@ export function ArchivesManager({ active }: { active: boolean }) {
   const [isRemoving, setIsRemoving] = useState(false);
   const [reopeningIds, setReopeningIds] = useState<Set<string>>(new Set());
 
-  const { showToast, upsertToast, updateToast } = useToast();
+  const { showToast, upsertToast, updateToast, removeToast } = useToast();
   const { undoState, triggerDelete, cancelDelete, executeNow } = useUndoDelete();
 
   const {
@@ -114,33 +115,47 @@ export function ArchivesManager({ active }: { active: boolean }) {
   const handleBulkDeleteArchivedBatches = () => {
     if (selectedArchivedBatchIds.size === 0) return;
     const count = selectedArchivedBatchIds.size;
-    const ids = Array.from(selectedArchivedBatchIds);
-    const itemsToDelete = archivedBatches.filter((b) => selectedArchivedBatchIds.has(b.id));
+    const ids = Array.from<number>(selectedArchivedBatchIds);
+    const idSet = new Set(ids);
+    const itemsToDelete = archivedBatches.filter((b) => idSet.has(b.id));
 
     captureNow(null);
-    mutateBatches(batchesRef.current.filter((b) => !selectedArchivedBatchIds.has(b.id)));
+    mutateBatches(batchesRef.current.filter((b) => !idSet.has(b.id)));
     setSelectedArchivedBatchIds(new Set());
 
     triggerDelete(
       `${count} archived batch(es)`,
       async () => {
         setIsRemoving(true);
+        const toastId = showToast(`Removing ${count} archived batch(es)...`, 'loading');
         try {
-          await processInChunks(ids, 10, (id: number) => batchApi.deleteBatch(id), () => {});
+          const res = await bulkApi.delete('BATCH', ids);
           markLocalSave();
           revalidateCacheByPrefix('admin:batch');
           revalidateCacheByPrefix('admin:dashboard');
-          showToast(`Permanently removed ${count} batches`, 'success');
+          revalidateCacheByPrefix('admin:recycle-bin');
+          const deletedCount = res?.deleted_count ?? count;
+          const errorCount = res?.error_count ?? 0;
+          if (errorCount > 0) {
+            await refetchBatches();
+            showToast(
+              `Moved ${deletedCount} archived batch(es) to Recycle Bin; ${errorCount} failed`,
+              deletedCount > 0 ? 'warning' : 'error',
+            );
+          } else {
+            showToast(`Moved ${deletedCount} archived batch(es) to Recycle Bin`, 'success');
+          }
         } catch {
-          mutateBatches(sortByCreatedDesc([...batchesRef.current, ...itemsToDelete]));
-          showToast('Failed to permanently remove some batches', 'error');
+          mutateBatches(sortByCreatedDesc(dedupById([...batchesRef.current, ...itemsToDelete])));
+          showToast('Failed to remove selected archived batches', 'error');
         } finally {
           setIsRemoving(false);
+          removeToast(toastId);
         }
       },
       () => {
-        mutateBatches(sortByCreatedDesc([...batchesRef.current, ...itemsToDelete]));
-        showToast('Bulk permanent removal undone', 'success');
+        mutateBatches(sortByCreatedDesc(dedupById([...batchesRef.current, ...itemsToDelete])));
+        showToast('Bulk batch removal undone', 'success');
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
             restoreNow();
@@ -153,15 +168,16 @@ export function ArchivesManager({ active }: { active: boolean }) {
   const handleBulkDeleteArchivedReports = () => {
     if (selectedArchivedReportIds.size === 0) return;
     const count = selectedArchivedReportIds.size;
-    const ids = Array.from(selectedArchivedReportIds);
-    const itemsToDelete = archivedReports.filter((r) => selectedArchivedReportIds.has(r.id));
+    const ids = Array.from<number>(selectedArchivedReportIds);
+    const idSet = new Set(ids);
+    const itemsToDelete = archivedReports.filter((r) => idSet.has(r.id));
 
     captureNow(null);
     if (cachedArchivedReportsRef.current) {
       mutateArchivedReports({
         ...cachedArchivedReportsRef.current,
         results: (cachedArchivedReportsRef.current.results || []).filter(
-          (r) => !selectedArchivedReportIds.has(r.id),
+          (r) => !idSet.has(r.id),
         ),
       });
     }
@@ -171,37 +187,55 @@ export function ArchivesManager({ active }: { active: boolean }) {
       `${count} archived report(s)`,
       async () => {
         setIsRemoving(true);
+        const toastId = showToast(`Removing ${count} archived report(s)...`, 'loading');
         try {
-          await processInChunks(ids, 10, (id: number) => reportApi.deleteReport(id), () => {});
+          const res = await bulkApi.delete('REPORT', ids);
           markLocalSave();
           revalidateCacheByPrefix('admin:archives');
-          showToast(`Permanently removed ${count} reports`, 'success');
+          revalidateCacheByPrefix('admin:reports');
+          revalidateCacheByPrefix('admin:recycle-bin');
+          const deletedCount = res?.deleted_count ?? count;
+          const errorCount = res?.error_count ?? 0;
+          if (errorCount > 0) {
+            await refetchArchivedReports();
+            showToast(
+              `Moved ${deletedCount} archived report(s) to Recycle Bin; ${errorCount} failed`,
+              deletedCount > 0 ? 'warning' : 'error',
+            );
+          } else {
+            showToast(`Moved ${deletedCount} archived report(s) to Recycle Bin`, 'success');
+          }
         } catch {
           if (cachedArchivedReportsRef.current) {
             mutateArchivedReports({
               ...cachedArchivedReportsRef.current,
-              results: sortByCreatedDesc([
-                ...(cachedArchivedReportsRef.current.results || []),
-                ...itemsToDelete,
-              ]),
+              results: sortByCreatedDesc(
+                dedupById([
+                  ...(cachedArchivedReportsRef.current.results || []),
+                  ...itemsToDelete,
+                ]),
+              ),
             });
           }
-          showToast('Failed to permanently remove some reports', 'error');
+          showToast('Failed to remove selected archived reports', 'error');
         } finally {
           setIsRemoving(false);
+          removeToast(toastId);
         }
       },
       () => {
         if (cachedArchivedReportsRef.current) {
           mutateArchivedReports({
             ...cachedArchivedReportsRef.current,
-            results: sortByCreatedDesc([
-              ...(cachedArchivedReportsRef.current.results || []),
-              ...itemsToDelete,
-            ]),
+            results: sortByCreatedDesc(
+              dedupById([
+                ...(cachedArchivedReportsRef.current.results || []),
+                ...itemsToDelete,
+              ]),
+            ),
           });
         }
-        showToast('Bulk permanent removal undone', 'success');
+        showToast('Bulk report removal undone', 'success');
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
             restoreNow();
@@ -214,7 +248,7 @@ export function ArchivesManager({ active }: { active: boolean }) {
   const handleBulkReopenBatches = async () => {
     if (selectedArchivedBatchIds.size === 0) return;
     const count = selectedArchivedBatchIds.size;
-    const ids = Array.from(selectedArchivedBatchIds);
+    const ids = Array.from<number>(selectedArchivedBatchIds);
     const idSet = new Set(ids);
 
     captureNow(null);
@@ -252,7 +286,7 @@ export function ArchivesManager({ active }: { active: boolean }) {
   const handleBulkUnarchiveReports = async () => {
     if (selectedArchivedReportIds.size === 0) return;
     const count = selectedArchivedReportIds.size;
-    const ids = Array.from(selectedArchivedReportIds);
+    const ids = Array.from<number>(selectedArchivedReportIds);
     const itemsToRestore = archivedReports.filter((r) => selectedArchivedReportIds.has(r.id));
 
     captureNow(null);
