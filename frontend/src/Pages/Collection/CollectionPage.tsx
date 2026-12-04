@@ -15,6 +15,7 @@ import {
   useCollectionData,
   type CollectionSortOrder,
 } from '@/src/Features/Collection/hooks/useCollectionData';
+import { shouldRenderTreeView } from '@/src/Libs/treeUtils';
 import { Loader2, BookOpen, GraduationCap } from 'lucide-react';
 import type { ManagedLink } from '@/src/Endpoints/cmsApi';
 
@@ -90,6 +91,7 @@ const CollectionPage: React.FC = () => {
     sortOrder,
     setSortOrder,
     allFiles,
+    sourceCount,
     filteredTree,
   } = useCollectionData(activeTab);
 
@@ -251,11 +253,11 @@ const CollectionPage: React.FC = () => {
         {/* Local Books — TreeView with search/sort */}
         {activeTab === 'local-books' && (
           <div className="max-w-3xl mx-auto mb-12">
-            {loadingResources && filteredTree.length === 0 ? (
+            {loadingResources && sourceCount === 0 ? (
               <div className="flex justify-center py-12">
                 <Loader2 className="animate-spin text-gold-light w-8 h-8" />
               </div>
-            ) : filteredTree.length > 0 ? (
+            ) : shouldRenderTreeView({ sourceCount, isLoading: loadingResources }) ? (
               <TreeView
                 nodes={filteredTree}
                 onFileSelect={setSelectedFile}
@@ -266,11 +268,11 @@ const CollectionPage: React.FC = () => {
                 persistenceKey={`public:collection:${activeTab}:tree`}
               />
             ) : errorMsg ? (
-              <div className="text-center text-red-500 py-12">
+              <div className="rounded-xl bg-white/95 border border-red-200 px-6 py-10 text-center text-red-700 font-medium shadow-sm">
                 Error: {errorMsg}
               </div>
             ) : (
-              <div className="text-center text-white/70 py-12">
+              <div className="rounded-xl bg-white/95 border border-outline-variant px-6 py-10 text-center text-on-surface font-medium shadow-sm">
                 No E-Resources available at the moment.
               </div>
             )}
@@ -386,7 +388,7 @@ const CollectionPage: React.FC = () => {
                 ))}
               </div>
             ) : (
-              <div className="text-center text-white/70 py-12">
+              <div className="rounded-xl bg-white/95 border border-gray-200 px-6 py-10 text-center text-navy-mid font-medium shadow-sm">
                 No External Links available.
               </div>
             )}

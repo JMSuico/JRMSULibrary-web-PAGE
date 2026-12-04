@@ -4,8 +4,16 @@ import { eresourceApi, type EResourceDepartment } from '@/src/Endpoints/eresourc
 import { cmsApi, type ManagedLink } from '@/src/Endpoints/cmsApi';
 import { defaultExternalLinks } from '@/src/Libs/Assets/defaultLinks';
 import { useAutoRefresh, useCachedQuery, usePersistentState } from '@/src/Hooks';
+import { getErrorMessage } from '@/src/Libs/chunkUtils';
+import {
+  collectFiles,
+  filterTree,
+  sortTree,
+  type TreeSortOrder,
+} from '@/src/Libs/treeUtils';
 
-export type CollectionSortOrder = 'Folders First' | 'Files First' | 'A-Z' | 'Z-A';
+export type CollectionSortOrder = TreeSortOrder;
+export { collectFiles, filterTree, sortTree };
 
 const isStringValue = (value: unknown): value is string => typeof value === 'string';
 
@@ -20,19 +28,6 @@ const fallbackLinks: ManagedLink[] = defaultExternalLinks.map((link, idx) => ({
   order: idx,
   is_active: true,
 }));
-
-export const collectFiles = (nodes: TreeNodeData[]): TreeNodeData[] => {
-  const files: TreeNodeData[] = [];
-  for (const node of nodes) {
-    if (node.type === 'file' && node.path) {
-      files.push(node);
-    }
-    if (node.children) {
-      files.push(...collectFiles(node.children));
-    }
-  }
-  return files;
-}
 
 export function mapLinksToTree(links: ManagedLink[]): TreeNodeData[] {
   const groups: Record<string, ManagedLink[]> = {};
@@ -105,46 +100,6 @@ export function mapDepartmentsToTree(departments: EResourceDepartment[]): TreeNo
   })).filter(node => node.children && node.children.length > 0);
 }
 
-export function filterTree(nodes: TreeNodeData[], query: string): TreeNodeData[] {
-  if (!query.trim()) return nodes;
-  const lowerQuery = query.toLowerCase();
-  
-  return nodes.map(node => {
-    const isMatch = node.name.toLowerCase().includes(lowerQuery);
-    
-    if (node.children) {
-      const filteredChildren = filterTree(node.children, query);
-      if (isMatch || filteredChildren.length > 0) {
-        return { ...node, children: filteredChildren };
-      }
-      return null;
-    }
-    
-    return isMatch ? node : null;
-  }).filter((node): node is TreeNodeData => node !== null);
-}
-
-export function sortTree(nodes: TreeNodeData[], order: 'A-Z' | 'Z-A' | 'Folders First' | 'Files First'): TreeNodeData[] {
-  const sorted = nodes.map(node => ({
-    ...node,
-    children: node.children ? sortTree(node.children, order) : undefined
-  }));
-
-  return sorted.sort((a, b) => {
-    if (order === 'Folders First') {
-      if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
-      return a.name.localeCompare(b.name);
-    }
-    if (order === 'Files First') {
-      if (a.type !== b.type) return a.type === 'file' ? -1 : 1;
-      return a.name.localeCompare(b.name);
-    }
-    
-    const comp = a.name.localeCompare(b.name);
-    return order === 'A-Z' ? comp : -comp;
-  });
-}
-
 export const useCollectionData = (activeTab: string) => {
   const [searchQuery, setSearchQuery] = usePersistentState<string>(
     `public:collection:${activeTab}:search`,
@@ -160,6 +115,7 @@ export const useCollectionData = (activeTab: string) => {
   const {
     data: departmentsData,
     isLoading: loadingDepartments,
+    error: departmentsError,
     refetch: refetchDepartments,
   } = useCachedQuery<EResourceDepartment[]>({
     key: 'public:eresources',
@@ -174,6 +130,7 @@ export const useCollectionData = (activeTab: string) => {
   const {
     data: linksData,
     isLoading: loadingLinks,
+    error: linksError,
     refetch: refetchLinks,
   } = useCachedQuery<ManagedLink[]>({
     key: 'public:links',
@@ -188,7 +145,8 @@ export const useCollectionData = (activeTab: string) => {
   const departments = useMemo(() => departmentsData ?? [], [departmentsData]);
   const onlineLinks = useMemo(() => linksData ?? [], [linksData]);
   const loadingResources = loadingDepartments || loadingLinks;
-  const errorMsg: string | null = null;
+  const activeError = activeTab === 'online' ? linksError : departmentsError;
+  const errorMsg: string | null = activeError ? getErrorMessage(activeError, 'Failed to load resources.') : null;
 
   const displayLinks = onlineLinks.length > 0 ? onlineLinks : fallbackLinks;
 
@@ -224,6 +182,8 @@ export const useCollectionData = (activeTab: string) => {
     sortOrder,
     setSortOrder,
     allFiles,
+    hasSourceResources: currentTree.length > 0,
+    sourceCount: currentTree.length,
     filteredTree,
     load,
   };
