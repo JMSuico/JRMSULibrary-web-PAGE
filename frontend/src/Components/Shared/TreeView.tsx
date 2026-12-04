@@ -20,6 +20,7 @@ interface TreeNodeProps {
   onFileSelect: (node: TreeNodeData) => void;
   expandedSet?: Set<string>;
   onTogglePath?: (path: string) => void;
+  isSearching?: boolean;
 }
 
 const isStringArray = (value: unknown): value is string[] =>
@@ -32,11 +33,13 @@ const TreeNode: React.FC<TreeNodeProps> = ({
   onFileSelect,
   expandedSet,
   onTogglePath,
+  isSearching = false,
 }) => {
   const [localOpen, setLocalOpen] = useState(depth < 1);
   const nodePath = parentPath ? `${parentPath}/${node.name}` : node.name;
   const isControlled = expandedSet !== undefined && onTogglePath !== undefined;
-  const isOpen = isControlled ? expandedSet.has(nodePath) : localOpen;
+  const hasChildren = Boolean(node.children && node.children.length > 0);
+  const isOpen = (isSearching && hasChildren) || (isControlled ? expandedSet.has(nodePath) : localOpen);
 
   if (node.type === 'file') {
     return (
@@ -55,8 +58,6 @@ const TreeNode: React.FC<TreeNodeProps> = ({
       </div>
     );
   }
-
-  const hasChildren = Boolean(node.children && node.children.length > 0);
 
   const handleToggle = () => {
     if (!hasChildren) return;
@@ -101,6 +102,7 @@ const TreeNode: React.FC<TreeNodeProps> = ({
               onFileSelect={onFileSelect}
               expandedSet={expandedSet}
               onTogglePath={onTogglePath}
+              isSearching={isSearching}
             />
           ))}
         </div>
@@ -149,6 +151,7 @@ export const TreeView: React.FC<TreeViewProps> = ({
     },
     [persistenceKey, setPersistedPaths],
   );
+  const isSearching = searchQuery.trim().length > 0;
   return (
     <div className="border border-outline-variant rounded-xl bg-white overflow-hidden">
       {/* Header */}
@@ -217,12 +220,27 @@ export const TreeView: React.FC<TreeViewProps> = ({
               onFileSelect={onFileSelect}
               expandedSet={expandedSet}
               onTogglePath={persistenceKey ? handleTogglePath : undefined}
+              isSearching={isSearching}
             />
           ))
         ) : (
-          <div className="text-center py-8">
-            <span className="material-symbols-outlined text-4xl text-on-surface-variant/30">search_off</span>
-            <p className="text-sm text-on-surface-variant/60 mt-2">No files match your search.</p>
+          <div className="text-center py-8 px-4">
+            <span className="material-symbols-outlined text-4xl text-on-surface-variant/40">search_off</span>
+            <p className="text-sm font-medium text-on-surface-variant mt-2">
+              {isSearching
+                ? `No files or folders match "${searchQuery.trim()}".`
+                : 'No files available in this view.'}
+            </p>
+            {isSearching && onSearchChange && (
+              <button
+                type="button"
+                onClick={() => onSearchChange('')}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-1.5 text-xs font-bold text-white shadow-sm hover:opacity-90 transition-opacity cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm">close</span>
+                Clear search
+              </button>
+            )}
           </div>
         )}
       </div>
