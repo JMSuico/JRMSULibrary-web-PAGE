@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X, ShieldCheck, FileText, CheckCircle, ChevronDown } from 'lucide-react';
+import { isSearchEngineCrawler } from '@/src/Libs/seoMetadata';
 
 interface PrivacyConsentModalProps {
   isLoaderDone: boolean;
@@ -23,7 +24,7 @@ export const PrivacyConsentModal: React.FC<PrivacyConsentModalProps> = ({ isLoad
 
   // Only start the timer AFTER the InitialLoader has fully finished.
   useEffect(() => {
-    if (!isLoaderDone) return;
+    if (!isLoaderDone || isSearchEngineCrawler()) return;
     const today = new Date().toDateString();
     const consentDate = localStorage.getItem('jrmsu_privacy_consent_date');
     if (consentDate !== today) {

@@ -26,6 +26,7 @@ import {
   startPublicIdlePrefetch,
 } from '@/src/Libs/routePrefetch';
 import '@/src/Libs/offlineQueue';
+import { applyRouteSeo, isSearchEngineCrawler } from '@/src/Libs/seoMetadata';
 
 // Resolves a Django media path to a full browser-usable URL.
 // Django ImageFields return relative paths like `settings/bg.jpg`.
@@ -72,9 +73,21 @@ const hasSeenSplashInSession = (): boolean => {
   }
 };
 
+const RouteSeoSync: React.FC = () => {
+  const location = useLocation();
+
+  useEffect(() => {
+    applyRouteSeo(location.pathname);
+  }, [location.pathname]);
+
+  return null;
+};
+
 function PublicLayout() {
   const location = useLocation();
-  const [isLoaderDone, setIsLoaderDone] = useState<boolean>(() => hasSeenSplashInSession());
+  const [isLoaderDone, setIsLoaderDone] = useState<boolean>(
+    () => hasSeenSplashInSession() || isSearchEngineCrawler()
+  );
   // Tracks whether the Privacy Modal is currently visible, so bubbles can stay hidden.
   const [isModalVisible, setIsModalVisible] = useState(false);
 
@@ -183,6 +196,7 @@ export default function App() {
   return (
     <ChunkErrorBoundary>
       <BrowserRouter>
+        <RouteSeoSync />
         <Routes>
           {/* Admin Login - Completely isolated full-page layout */}
           <Route path="/admin/login" element={
