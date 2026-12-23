@@ -146,12 +146,24 @@ def _partition_batch_history(cursor) -> None:
             PartitionManager.build_month_partition_sql(table_name, year, month, parent_table=part_table)
         )
 
+    # Create indexes BEFORE copying rows so deferred FK triggers from INSERT never block CREATE INDEX
+    cursor.execute(
+        f'CREATE INDEX IF NOT EXISTS "Features_batchhistory_batch_id_idx" ON "{part_table}" ("batch_id");'
+    )
+    cursor.execute(
+        f'CREATE INDEX IF NOT EXISTS "Features_batchhistory_performed_by_id_idx" ON "{part_table}" ("performed_by_id");'
+    )
+    cursor.execute(
+        f'CREATE INDEX IF NOT EXISTS "Features_batchhistory_timestamp_idx" ON "{part_table}" ("timestamp");'
+    )
+
     cursor.execute(
         f"""
         INSERT INTO "{part_table}" ("id", "action", "details", "timestamp", "batch_id", "performed_by_id")
         SELECT "id", "action", "details", "timestamp", "batch_id", "performed_by_id" FROM "{table_name}";
         """
     )
+    cursor.execute("SET CONSTRAINTS ALL IMMEDIATE;")
     cursor.execute(
         f"""
         DO $$
@@ -166,15 +178,6 @@ def _partition_batch_history(cursor) -> None:
         """
     )
     _sync_identity_sequence(cursor, part_table)
-    cursor.execute(
-        f'CREATE INDEX IF NOT EXISTS "Features_batchhistory_batch_id_idx" ON "{part_table}" ("batch_id");'
-    )
-    cursor.execute(
-        f'CREATE INDEX IF NOT EXISTS "Features_batchhistory_performed_by_id_idx" ON "{part_table}" ("performed_by_id");'
-    )
-    cursor.execute(
-        f'CREATE INDEX IF NOT EXISTS "Features_batchhistory_timestamp_idx" ON "{part_table}" ("timestamp");'
-    )
     cursor.execute(f'ALTER TABLE "{table_name}" RENAME TO "{old_table}";')
     cursor.execute(f'ALTER TABLE "{part_table}" RENAME TO "{table_name}";')
     cursor.execute(f'DROP TABLE "{old_table}";')

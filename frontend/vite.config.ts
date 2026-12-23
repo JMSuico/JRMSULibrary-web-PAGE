@@ -3,10 +3,11 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import { defineConfig, type UserConfig } from 'vite';
 import type { Drop } from 'esbuild';
+import { seoPrerenderPlugin } from './src/Libs/seoPrerenderPlugin';
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), seoPrerenderPlugin(process.env.VITE_APP_MODE || 'webpage')],
     resolve: {
       alias: {
         '@/Shared': path.resolve(__dirname, './src/Shared'),
