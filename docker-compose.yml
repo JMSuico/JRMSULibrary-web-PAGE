@@ -115,7 +115,8 @@ services:
       SECRET_KEY: ${SECRET_KEY:-${DJANGO_SECRET_KEY}}
       DEBUG: "False"
       DISABLE_SSL_REDIRECT: "True"
-      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-localhost,127.0.0.1,backend}"
+      CLEAR_SESSIONS_ON_BOOT: "${CLEAR_SESSIONS_ON_BOOT:-False}"
+      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-localhost,127.0.0.1,backend,backend-1,backend-2,asgi}"
       # To allow specific devices on the library WiFi to connect, add them explicitly
       # in .env (ALLOWED_HOSTS and ALLOWED_CORS_ORIGINS); never use wildcard '*'.
       ALLOWED_CORS_ORIGINS: "${ALLOWED_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001}"
@@ -164,6 +165,13 @@ services:
       timeout: 5s
       retries: 3
       start_period: 40s
+    networks:
+      default:
+        aliases:
+          - backend
+          - backend-1
+          - backend-2
+          - asgi
 
   celery-worker:
     build:

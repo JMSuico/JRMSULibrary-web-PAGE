@@ -1,12 +1,14 @@
 # [Layer: Api/Controllers] — user_controller.py
 
 import hmac
+import logging
 import os
 import secrets
 import string
 import time
 import threading
 import uuid
+from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model, login, logout, update_session_auth_hash
@@ -15,6 +17,7 @@ from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.mail import send_mail
 from django.core.validators import validate_email
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import parsers, permissions, status, viewsets
 from rest_framework.decorators import action
@@ -24,8 +27,13 @@ from rest_framework.throttling import AnonRateThrottle
 
 from Features.Api.Serializers.user_serializer import UserCreateUpdateSerializer, UserSerializer
 from Features.Data.Models.account_model import Account
+from Features.Helpers.idempotency_helper import IdempotencyHelper
+from Features.Helpers.image_optimizer_helper import ImageOptimizerHelper
 from Features.Helpers.malware_scanner_helper import MalwareScannerHelper
+from Features.Helpers.media_cleanup_helper import delete_stale_media_and_thumbnail
 from Features.Services.Implementations.user_service import UserService
+
+logger = logging.getLogger(__name__)
 
 
 class IsSuperUser(permissions.BasePermission):
@@ -106,71 +114,39 @@ class UserViewSet(viewsets.ViewSet):
 
     @action(detail=False, methods=["post"], throttle_classes=[LoginRateThrottle], authentication_classes=[])
     def login(self, request):
-        from django.contrib.auth import authenticate, login
-        from django.core.cache import cache
         username = request.data.get("username")
         password = request.data.get("password")
-        
+
         if not username:
             return Response({"error": "Username required"}, status=400)
-            
-        cache_key = f"login_attempts_{username}"
-        cache_key_ts = f"login_lockout_ts_{username}"
-        attempts = cache.get(cache_key, 0)
-        if attempts >= 5:
-            import time
-            lockout_start = cache.get(cache_key_ts, 0)
-            elapsed = int(time.time() - lockout_start) if lockout_start else 0
-            remaining = max(600 - elapsed, 0)
-            remaining_min = remaining // 60
-            remaining_sec = remaining % 60
-            return Response({"error": f"Account temporarily locked due to too many failed attempts. Try again in {remaining_min}m {remaining_sec}s."}, status=429)
+
+        lockout_error = self.service.check_login_lockout(username)
+        if lockout_error:
+            return Response({"error": lockout_error}, status=429)
 
         user = authenticate(request, username=username, password=password)
         if user is not None:
-            cache.delete(cache_key)
-            cache.delete(cache_key_ts)
-            
-            from django.utils import timezone
-            from datetime import timedelta
-            # Enforce single device login: Only block if the session is truly active (< 60 seconds).
-            # If the gap is >= 60 seconds, treat the old session as stale/dead (e.g., Render woke up
-            # from sleep with a stale last_active in DB, or browser crashed without calling logout).
-            if user.last_active:
-                seconds_since_active = (timezone.now() - user.last_active).total_seconds()
-                if seconds_since_active < 60:
-                    return Response({"error": "Account already online cant be Login!"}, status=403)
-                # Session is stale — clear it so the new login is clean
-                user.last_active = None
-                user.save(update_fields=['last_active'])
-            
-            user.last_active = timezone.now()
-            user.save(update_fields=['last_active'])
-            
-            # Clear old sessions just to be clean
-            # current_session_key = request.session.session_key
-            # self.service.clear_user_sessions(user.pk, current_session_key)
-            
+            self.service.clear_login_lockout(username)
+
+            # Enforce single device login: block if session is active (< 60s), else clear stale session.
+            if not self.service.claim_active_session(user):
+                return Response({"error": "Account already online cant be Login!"}, status=403)
+
             login(request, user)
             return Response(self._serialize(user, request))
-            
-        import time
-        new_attempts = attempts + 1
-        cache.set(cache_key, new_attempts, timeout=600)  # 10 minutes lockout
-        if new_attempts >= 5:
-            cache.set(cache_key_ts, time.time(), timeout=600)
-        remaining_attempts = max(5 - new_attempts, 0)
-        return Response({"error": f"Invalid username or password. You have {remaining_attempts} attempt(s) remaining."}, status=400)
+
+        remaining_attempts = self.service.record_failed_login(username)
+        return Response(
+            {"error": f"Invalid username or password. You have {remaining_attempts} attempt(s) remaining."},
+            status=400,
+        )
 
     @action(detail=False, methods=["post"])
     def logout(self, request):
-        from django.contrib.auth import logout
-        from django.core.cache import cache
         if request.user.is_authenticated:
             user_id = request.user.pk
             username = request.user.username
-            cache.delete(f"login_attempts_{username}")
-            cache.delete(f"login_lockout_ts_{username}")
+            self.service.clear_login_lockout(username)
             # Atomically update DB via Service -> Repository so all replicas immediately see last_active = None
             self.service.clear_last_active(user_id)
             request.user.last_active = None
@@ -199,8 +175,7 @@ class UserViewSet(viewsets.ViewSet):
         self.service.clear_user_sessions(user.pk)
                 
         # Also clear any cache locks
-        cache.delete(f"login_attempts_{user.username}")
-        cache.delete(f"login_lockout_ts_{user.username}")
+        self.service.clear_login_lockout(user.username)
         
         return Response({"message": f"User {user.username} was forced to log out."})
 
@@ -235,9 +210,6 @@ class UserViewSet(viewsets.ViewSet):
         )
 
     def create(self, request):
-        from Features.Helpers.idempotency_helper import IdempotencyHelper
-        from Features.Helpers.image_optimizer_helper import ImageOptimizerHelper
-
         def _run():
             mutable_data = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
             avatar_file = request.FILES.get('avatar')
@@ -253,11 +225,6 @@ class UserViewSet(viewsets.ViewSet):
         return IdempotencyHelper.execute(request, "users.create", _run)
 
     def update(self, request, pk=None):
-        from django.db import transaction
-        from Features.Helpers.idempotency_helper import IdempotencyHelper
-        from Features.Helpers.image_optimizer_helper import ImageOptimizerHelper
-        from Features.Helpers.media_cleanup_helper import delete_stale_media_and_thumbnail
-
         item = self.service.get_by_id(pk)
         if not item:
             return Response(status=404)
@@ -301,11 +268,6 @@ class UserViewSet(viewsets.ViewSet):
     @action(detail=True, methods=["post"], parser_classes=[parsers.MultiPartParser, parsers.FormParser])
     def upload_avatar(self, request, pk=None):
         """Dedicated endpoint to update only the avatar of a user."""
-        from django.db import transaction
-        from Features.Helpers.idempotency_helper import IdempotencyHelper
-        from Features.Helpers.image_optimizer_helper import ImageOptimizerHelper
-        from Features.Helpers.media_cleanup_helper import delete_stale_media_and_thumbnail
-
         if not request.user.is_superuser and str(pk) != str(request.user.id):
             return Response({"error": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
 
@@ -351,38 +313,25 @@ class UserViewSet(viewsets.ViewSet):
             return Response({"error": "Both old and new passwords are required"}, status=400)
         if not request.user.check_password(old_password):
             return Response({"error": "Incorrect old password"}, status=400)
-        from django.contrib.auth.password_validation import validate_password
-        from django.core.exceptions import ValidationError
         try:
             validate_password(new_password, request.user)
-        except ValidationError as e:
+        except DjangoValidationError as e:
             return Response({"error": " ".join(e.messages)}, status=400)
-            
+
         request.user.set_password(new_password)
         request.user.save()
-        from django.contrib.auth import update_session_auth_hash
         update_session_auth_hash(request, request.user)
-        
-        # Send notification email asynchronously
-        import threading
-        from django.core.mail import send_mail
-        from django.conf import settings
+
         if request.user.email:
-            def send_pwd_change():
-                try:
-                    send_mail(
-                        subject="Your password has been changed",
-                        message="This is a confirmation that the password for your JRMSU Library account has been changed. If you did not make this change, please contact an administrator immediately.",
-                        from_email=settings.DEFAULT_FROM_EMAIL,
-                        recipient_list=[request.user.email],
-                        fail_silently=True
-                    )
-                except Exception:
-                    pass
-            t = threading.Thread(target=send_pwd_change)
-            t.daemon = True
-            t.start()
-                
+            self.service.send_async_security_email(
+                recipient=request.user.email,
+                subject="Your password has been changed",
+                message=(
+                    "This is a confirmation that the password for your JRMSU Library account has been changed. "
+                    "If you did not make this change, please contact an administrator immediately."
+                ),
+            )
+
         return Response({"message": "Password changed successfully"})
 
     @action(detail=False, methods=["post"])
@@ -456,21 +405,14 @@ class UserViewSet(viewsets.ViewSet):
         cache.set(cache_key, code, timeout=900)  # 15 minutes
         cache.delete(f"pwd_reset_fails_{norm_email}")
 
-        def send_pwd_reset():
-            try:
-                send_mail(
-                    subject="Password Reset Code",
-                    message=f"Your password reset code for JRMSU Library Admin Portal is: {code}\n\nThis code is valid for 15 minutes. If you did not request this, please ignore this email.",
-                    from_email=settings.DEFAULT_FROM_EMAIL,
-                    recipient_list=[user.email],
-                    fail_silently=True
-                )
-            except Exception:
-                pass
-
-        t = threading.Thread(target=send_pwd_reset)
-        t.daemon = True
-        t.start()
+        self.service.send_async_security_email(
+            recipient=user.email,
+            subject="Password Reset Code",
+            message=(
+                f"Your password reset code for JRMSU Library Admin Portal is: {code}\n\n"
+                "This code is valid for 15 minutes. If you did not request this, please ignore this email."
+            ),
+        )
 
         return Response({"message": "If that email exists in our system, a reset code has been sent."})
 

@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { cmsApi, PageContent, ManagedLink, ManagedFile } from '@/src/Endpoints/cmsApi';
-import { Save, Plus, Trash2, Edit2, RefreshCw, X, Search, LayoutGrid, List } from 'lucide-react';
+import { X } from 'lucide-react';
 import {
   useCachedQuery,
   revalidateCacheByPrefix,
+  useDragScroll,
   useModalSafeCmsSync,
   usePagination,
   findPageForItemIndex,
@@ -15,17 +16,16 @@ import {
 } from '@/src/Hooks';
 import { UndoDeleteToast } from '@/src/Components/Shared/UndoDeleteToast';
 import { DragDropFileUpload } from '@/src/Components/Shared/DragDropFileUpload';
-import { BlockTextEditor } from '@/src/Components/Shared/BlockTextEditor';
-import { Pagination } from '@/src/Components/Shared/Pagination';
-import { PAGE_SIZE_OPTIONS } from '@/src/Hooks/usePagination';
 import { bulkApi } from '@/src/Endpoints/bulkApi';
 import { dedupById, processInChunks } from '@/src/Libs/chunkUtils';
 import { ResearchReferencesManager } from './ResearchReferencesManager';
 import { PersonnelManager } from './PersonnelManager';
 import { getImageUrl } from '@/src/Libs/apiClient';
-import { ProgressiveImage } from '@/src/Components/Shared/ProgressiveImage';
 import { compressUploadImageIfNeeded } from '@/src/Libs/imageUploadCompression';
 import { enqueueUploadJob } from '@/src/Libs/uploadJobManager';
+import { PageTextContentTab } from './content/PageTextContentTab';
+import { ExternalLinksTab } from './content/ExternalLinksTab';
+import { ManagedFilesTab, type ManagedFileCategory } from './content/ManagedFilesTab';
 
 interface ContentBundle {
   contents: PageContent[];
@@ -41,36 +41,7 @@ export function ContentManager() {
   const [isRemoving, setIsRemoving] = useState(false);
 
   // Tab Dragging State
-  const tabsContainerRef = useRef<HTMLDivElement>(null);
-  const [isDraggingTabs, setIsDraggingTabs] = useState(false);
-  const [startXTabs, setStartXTabs] = useState(0);
-  const [scrollLeftTabs, setScrollLeftTabs] = useState(0);
-
-  const onMouseDownTabs = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!tabsContainerRef.current) return;
-    setIsDraggingTabs(true);
-    setStartXTabs(e.pageX - tabsContainerRef.current.offsetLeft);
-    setScrollLeftTabs(tabsContainerRef.current.scrollLeft);
-    tabsContainerRef.current.style.cursor = 'grabbing';
-  };
-
-  const onMouseLeaveTabs = () => {
-    setIsDraggingTabs(false);
-    if (tabsContainerRef.current) tabsContainerRef.current.style.cursor = 'grab';
-  };
-
-  const onMouseUpTabs = () => {
-    setIsDraggingTabs(false);
-    if (tabsContainerRef.current) tabsContainerRef.current.style.cursor = 'grab';
-  };
-
-  const onMouseMoveTabs = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!isDraggingTabs || !tabsContainerRef.current) return;
-    e.preventDefault();
-    const x = e.pageX - tabsContainerRef.current.offsetLeft;
-    const walk = (x - startXTabs) * 1.5;
-    tabsContainerRef.current.scrollLeft = scrollLeftTabs - walk;
-  };
+  const { containerRef: tabsContainerRef, handlers: tabDragHandlers } = useDragScroll<HTMLDivElement>(1.5);
 
   // Content State
   const [editedContents, setEditedContents] = useState<Record<string, string>>({});
@@ -89,7 +60,7 @@ export function ContentManager() {
   const [isFileModalOpen, setIsFileModalOpen] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [selectedFilePreviewUrl, setSelectedFilePreviewUrl] = useState<string | null>(null);
-  const [fileUploadCategory, setFileUploadCategory] = useState<'Manual' | 'OrgStructure' | 'Excellence'>('Manual');
+  const [fileUploadCategory, setFileUploadCategory] = useState<ManagedFileCategory>('Manual');
   const [isUploadingFile, setIsUploadingFile] = useState(false);
   const [viewingManualFile, setViewingManualFile] = useState<ManagedFile | null>(null);
 
@@ -564,10 +535,7 @@ export function ContentManager() {
         {/* Tabs */}
         <div
           ref={tabsContainerRef}
-          onMouseDown={onMouseDownTabs}
-          onMouseLeave={onMouseLeaveTabs}
-          onMouseUp={onMouseUpTabs}
-          onMouseMove={onMouseMoveTabs}
+          {...tabDragHandlers}
           style={{
             display: 'flex',
             borderBottom: '1px solid var(--color-surface-container-highest)',
@@ -625,486 +593,70 @@ export function ContentManager() {
         {/* Tab Content */}
         <div style={{ padding: '24px' }}>
           {activeTab === 'content' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-              <div className="flex justify-end">
-                <button
-                  className="admin-btn admin-btn--primary flex items-center gap-2"
-                  style={{ background: 'var(--color-navy-mid)' }}
-                  onClick={handleSeedDefaultTexts}
-                >
-                  <RefreshCw size={16} /> Import Defaults
-                </button>
-              </div>
-              {contents.map((item) => (
-                <div
-                  key={item.id}
-                  data-cache-anchor-id={`section:${item.slug}`}
-                  className={highlightedId === `section:${item.slug}` ? 'ring-2 ring-amber-400 bg-amber-50/40' : undefined}
-                  style={{ border: '1px solid var(--color-surface-container-highest)', padding: '16px', borderRadius: '8px' }}
-                >
-                  <h3 style={{ fontSize: '16px', fontWeight: 600, marginBottom: '8px' }}>{item.title}</h3>
-                  <div className="mb-3">
-                    {editingContentId === item.slug ? (
-                      <BlockTextEditor
-                        key={item.slug}
-                        value={editedContents[item.slug] ?? item.content}
-                        onChange={(v) => setEditedContents((prev) => ({ ...prev, [item.slug]: v }))}
-                        id={`content-${item.slug}`}
-                      />
-                    ) : (
-                      <div className="p-4 bg-gray-50 border border-gray-100 rounded-lg text-sm text-gray-700 min-h-[100px]" dangerouslySetInnerHTML={{ __html: item.content }} />
-                    )}
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                    {editingContentId === item.slug ? (
-                      <div className="flex gap-2">
-                        <button
-                          className="admin-btn admin-btn--outline flex items-center gap-2"
-                          onClick={() => {
-                            setEditingContentId(null);
-                            setEditedContents((prev) => {
-                              const newC = { ...prev };
-                              delete newC[item.slug];
-                              return newC;
-                            });
-                          }}
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          className="admin-btn admin-btn--primary flex items-center gap-2"
-                          disabled={isSavingContent}
-                          onClick={async () => {
-                            const val = editedContents[item.slug] ?? item.content;
-                            await handleSaveContent(item.slug, val);
-                          }}
-                        >
-                          {isSavingContent ? <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></span> : <Save size={16} />} Save Changes
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        className="admin-btn admin-btn--primary flex items-center gap-2"
-                        onClick={() => {
-                          setEditingContentId(item.slug);
-                        }}
-                      >
-                        <Edit2 size={16} /> Edit
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
+            <PageTextContentTab
+              contents={contents}
+              editedContents={editedContents}
+              editingContentId={editingContentId}
+              isSavingContent={isSavingContent}
+              highlightedId={highlightedId}
+              onEditContentChange={(slug, value) =>
+                setEditedContents((prev) => ({ ...prev, [slug]: value }))
+              }
+              onStartEdit={(slug) => setEditingContentId(slug)}
+              onCancelEdit={(slug) => {
+                setEditingContentId(null);
+                setEditedContents((prev) => {
+                  const newC = { ...prev };
+                  delete newC[slug];
+                  return newC;
+                });
+              }}
+              onSaveContent={handleSaveContent}
+              onSeedDefaultTexts={handleSeedDefaultTexts}
+            />
           )}
 
-          {activeTab === 'links' && (() => {
-            const currentLinks = linksPagination.paginatedItems;
-            const allLinksSelected =
-              sortedLinks.length > 0 && sortedLinks.every((l) => selectedLinkIds.has(l.id));
+          {activeTab === 'links' && (
+            <ExternalLinksTab
+              sortedLinks={sortedLinks}
+              pagination={linksPagination}
+              linksViewMode={linksViewMode}
+              selectedLinkIds={selectedLinkIds}
+              draggedLinkId={draggedLinkId}
+              isRemoving={isRemoving}
+              highlightedId={highlightedId}
+              onChangeViewMode={setLinksViewMode}
+              onChangeSelectedLinkIds={setSelectedLinkIds}
+              onBulkDeleteLinks={handleBulkDeleteLinks}
+              onSeedDefaultLinks={handleSeedDefaultLinks}
+              onAddLink={() => {
+                setEditingLink(null);
+                setIsLinkModalOpen(true);
+              }}
+              onEditLink={(link) => {
+                setEditingLink(link);
+                setIsLinkModalOpen(true);
+              }}
+              onDeleteLink={handleDeleteLink}
+              onDragStart={handleDragStart}
+              onDragOver={handleDragOver}
+              onDrop={handleDrop}
+            />
+          )}
 
-            return (
-              <div>
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-4">
-                  <div className="flex items-center gap-2 bg-gray-100 p-1 rounded-lg">
-                    <button
-                      onClick={() => setLinksViewMode('table')}
-                      className={`p-1.5 rounded flex items-center justify-center transition-colors ${linksViewMode === 'table' ? 'bg-white text-navy shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
-                      title="Table View"
-                    >
-                      <List size={18} />
-                    </button>
-                    <button
-                      onClick={() => setLinksViewMode('card')}
-                      className={`p-1.5 rounded flex items-center justify-center transition-colors ${linksViewMode === 'card' ? 'bg-white text-navy shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
-                      title="Card View"
-                    >
-                      <LayoutGrid size={18} />
-                    </button>
-                  </div>
-                  <div className="flex gap-2 w-full sm:w-auto">
-                    <button
-                      className="admin-btn admin-btn--secondary text-sm w-full sm:w-auto"
-                      onClick={() => {
-                        if (allLinksSelected || (selectedLinkIds.size > 0 && sortedLinks.length === 0)) {
-                          setSelectedLinkIds(new Set());
-                        } else {
-                          setSelectedLinkIds(new Set(sortedLinks.map((l) => l.id)));
-                        }
-                      }}
-                      disabled={isRemoving || (sortedLinks.length === 0 && selectedLinkIds.size === 0)}
-                    >
-                      {allLinksSelected || (selectedLinkIds.size > 0 && sortedLinks.length === 0)
-                        ? 'Unselect All'
-                        : `Select All (${sortedLinks.length})`}
-                    </button>
-                    {selectedLinkIds.size > 0 && (
-                      <button
-                        className="admin-btn w-full sm:w-auto"
-                        style={{ background: isRemoving ? 'var(--color-gray-400)' : 'var(--color-red-600)', color: 'white', border: 'none' }}
-                        onClick={handleBulkDeleteLinks}
-                        disabled={isRemoving}
-                      >
-                        <Trash2 size={16} /> Remove Selected ({selectedLinkIds.size})
-                      </button>
-                    )}
-                    <button
-                      className="admin-btn admin-btn--primary flex items-center gap-2 w-full sm:w-auto justify-center"
-                      style={{ background: 'var(--color-navy-mid)' }}
-                      onClick={handleSeedDefaultLinks}
-                    >
-                      <RefreshCw size={16} /> Import Defaults
-                    </button>
-                    <button
-                      className="admin-btn admin-btn--primary flex items-center gap-2 w-full sm:w-auto justify-center"
-                      onClick={() => { setEditingLink(null); setIsLinkModalOpen(true); }}
-                    >
-                      <Plus size={16} /> Add Link
-                    </button>
-                  </div>
-                </div>
-
-                {linksViewMode === 'table' ? (
-                  <div className="admin-table-scroll">
-                    <table className="admin-table min-w-full">
-                      <thead>
-                        <tr>
-                          <th style={{ width: '40px', textAlign: 'center' }}>
-                            <input
-                              type="checkbox"
-                              checked={currentLinks.length > 0 && currentLinks.every((l) => selectedLinkIds.has(l.id))}
-                              disabled={isRemoving}
-                              onChange={(e) => {
-                                const newSelected = new Set(selectedLinkIds);
-                                if (e.target.checked) currentLinks.forEach((l) => newSelected.add(l.id));
-                                else currentLinks.forEach((l) => newSelected.delete(l.id));
-                                setSelectedLinkIds(newSelected);
-                              }}
-                            />
-                          </th>
-                          <th>Name</th>
-                          <th>URL</th>
-                          <th>Category</th>
-                          <th>Order</th>
-                          <th>Status</th>
-                          <th>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {currentLinks.map((link) => {
-                          const isHighlighted = highlightedId === `link:${link.id}`;
-                          return (
-                          <tr
-                            key={link.id}
-                            data-cache-anchor-id={`link:${link.id}`}
-                            draggable
-                            onDragStart={(e) => handleDragStart(e, link.id)}
-                            onDragOver={handleDragOver}
-                            onDrop={(e) => handleDrop(e, link.id)}
-                            style={{ cursor: 'move', backgroundColor: isHighlighted ? undefined : (selectedLinkIds.has(link.id) ? 'var(--color-blue-50)' : (draggedLinkId === link.id ? 'var(--color-blue-50)' : undefined)) }}
-                            className={`${draggedLinkId === link.id ? 'opacity-50' : ''} ${isHighlighted ? 'ring-2 ring-amber-400 bg-amber-50/40' : ''}`.trim()}
-                          >
-                            <td style={{ textAlign: 'center' }}>
-                              <input
-                                type="checkbox"
-                                checked={selectedLinkIds.has(link.id)}
-                                disabled={isRemoving}
-                                onChange={(e) => {
-                                  const newSelected = new Set(selectedLinkIds);
-                                  if (e.target.checked) newSelected.add(link.id);
-                                  else newSelected.delete(link.id);
-                                  setSelectedLinkIds(newSelected);
-                                }}
-                              />
-                            </td>
-                            <td style={{ fontWeight: 500 }}>
-                              <div className="flex items-center gap-2">
-                                <span className="material-symbols-outlined text-gray-400" style={{ cursor: 'grab' }}>drag_indicator</span>
-                                {link.name}
-                              </div>
-                            </td>
-                            <td><a href={link.url} target="_blank" rel="noreferrer" style={{ color: 'var(--color-navy)' }} className="break-all line-clamp-1">{link.url}</a></td>
-                            <td><span className="admin-badge admin-badge--info">{link.category}</span></td>
-                            <td>{link.order}</td>
-                            <td>
-                              <span className={`admin-badge ${link.is_active ? 'admin-badge--success' : 'admin-badge--error'}`}>
-                                {link.is_active ? 'Active' : 'Inactive'}
-                              </span>
-                            </td>
-                            <td style={{ display: 'flex', gap: '8px' }}>
-                              <button onClick={() => { setEditingLink(link); setIsLinkModalOpen(true); }} style={{ padding: '6px', backgroundColor: 'color-mix(in srgb, var(--color-blue) 10%, transparent)', color: 'var(--color-blue)', borderRadius: '4px' }}><Edit2 size={16} /></button>
-                              <button onClick={() => handleDeleteLink(link.id)} style={{ padding: '6px', backgroundColor: 'var(--color-red-50)', color: 'var(--color-red-700)', borderRadius: '4px' }}><Trash2 size={16} /></button>
-                            </td>
-                          </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {currentLinks.map((link) => (
-                      <div
-                        key={link.id}
-                        data-cache-anchor-id={`link:${link.id}`}
-                        className={`border border-gray-200 rounded-xl p-4 bg-white shadow-sm flex flex-col gap-3 relative transition-all hover:shadow-md hover:border-blue-100 group ${highlightedId === `link:${link.id}` ? 'ring-2 ring-amber-400 bg-amber-50/40' : ''}`}
-                        style={{ border: selectedLinkIds.has(link.id) ? '2px solid var(--color-navy)' : undefined }}
-                        draggable
-                        onDragStart={(e) => handleDragStart(e, link.id)}
-                        onDragOver={handleDragOver}
-                        onDrop={(e) => handleDrop(e, link.id)}
-                      >
-                        <div style={{ position: 'absolute', top: 12, left: 12, zIndex: 10 }}>
-                          <input
-                            type="checkbox"
-                            style={{ width: 16, height: 16, cursor: 'pointer' }}
-                            checked={selectedLinkIds.has(link.id)}
-                            onChange={(e) => {
-                              const newSelected = new Set(selectedLinkIds);
-                              if (e.target.checked) newSelected.add(link.id);
-                              else newSelected.delete(link.id);
-                              setSelectedLinkIds(newSelected);
-                            }}
-                          />
-                        </div>
-                        <div className="flex justify-between items-start pl-8">
-                          <div className="flex items-center gap-2">
-                            <span className="material-symbols-outlined text-gray-300 cursor-grab opacity-0 group-hover:opacity-100 transition-opacity absolute -left-2 bg-white rounded-full shadow-sm" title="Drag to reorder">drag_indicator</span>
-                            <h3 className="font-bold text-gray-900 text-lg line-clamp-1 pl-2">{link.name}</h3>
-                          </div>
-                          <span className={`admin-badge text-[10px] px-2 py-0.5 ${link.is_active ? 'admin-badge--success' : 'admin-badge--error'}`}>
-                            {link.is_active ? 'Active' : 'Inactive'}
-                          </span>
-                        </div>
-
-                        <div className="text-sm text-gray-500 flex items-center gap-1">
-                          <span className="font-medium text-gray-700 w-16">Category:</span>
-                          <span className="truncate">{link.category}</span>
-                        </div>
-                        <div className="text-sm text-gray-500 flex items-center gap-1">
-                          <span className="font-medium text-gray-700 w-16">Order:</span>
-                          <span>{link.order}</span>
-                        </div>
-                        <div className="text-sm text-gray-500 flex flex-col gap-1 mt-1">
-                          <span className="font-medium text-gray-700">URL:</span>
-                          <a href={link.url} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline break-all bg-gray-50 p-2 rounded text-xs">{link.url}</a>
-                        </div>
-
-                        <div className="flex gap-2 mt-auto pt-4 border-t border-gray-100">
-                          <button onClick={() => { setEditingLink(link); setIsLinkModalOpen(true); }} className="flex-1 flex items-center justify-center gap-2 py-1.5 bg-blue-50 text-blue-700 rounded-md hover:bg-blue-100 transition-colors text-sm font-medium">
-                            <Edit2 size={14} /> Edit
-                          </button>
-                          <button onClick={() => handleDeleteLink(link.id)} className="flex-1 flex items-center justify-center gap-2 py-1.5 bg-red-50 text-red-700 rounded-md hover:bg-red-100 transition-colors text-sm font-medium">
-                            <Trash2 size={14} /> Delete
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {linksPagination.totalItems > 0 && (
-                  <div className="mt-6 border-t border-gray-100 pt-4">
-                    <Pagination
-                      currentPage={linksPagination.currentPage}
-                      totalPages={linksPagination.totalPages}
-                      onPageChange={linksPagination.setPage}
-                      totalItems={linksPagination.totalItems}
-                      itemsPerPage={linksPagination.pageSize}
-                      onPageSizeChange={linksPagination.setPageSize}
-                      pageSizeOptions={PAGE_SIZE_OPTIONS}
-                    />
-                  </div>
-                )}
-              </div>
-            );
-          })()}
-
-          {activeTab === 'files' && (() => {
-            const manualFiles = files.filter((f) => f.category === 'Manual');
-            return (
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '16px' }}>
-                  <button
-                    className={`admin-btn flex items-center gap-2 ${manualFiles.length >= 1 ? 'bg-blue-300 text-white cursor-not-allowed border-none opacity-70' : 'admin-btn--primary'}`}
-                    onClick={() => {
-                      if (manualFiles.length < 1) {
-                        setFileUploadCategory('Manual');
-                        setIsFileModalOpen(true);
-                      }
-                    }}
-                    disabled={manualFiles.length >= 1}
-                    title={manualFiles.length >= 1 ? 'Only 1 manual file allowed. Please delete the existing one first to upload a new one.' : ''}
-                  >
-                    {manualFiles.length >= 1 ? 'Maximum 1 file reached' : <><Plus size={16} /> Upload File</>}
-                  </button>
-                </div>
-                <div className="admin-table-scroll">
-                  <table className="admin-table">
-                    <thead>
-                      <tr>
-                        <th>Name</th>
-                        <th>File URL</th>
-                        <th>Status</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {manualFiles.map((file) => (
-                        <tr
-                          key={file.id}
-                          data-cache-anchor-id={`file:${file.id}`}
-                          className={highlightedId === `file:${file.id}` ? 'ring-2 ring-amber-400 bg-amber-50/40' : undefined}
-                        >
-                          <td style={{ fontWeight: 500 }}>{file.name}</td>
-                          <td><a href={file.file} target="_blank" rel="noreferrer" style={{ color: 'var(--color-navy)' }}>Download</a></td>
-                          <td>
-                            <span className={`admin-badge ${file.is_active ? 'admin-badge--success' : 'admin-badge--error'}`}>
-                              {file.is_active ? 'Active' : 'Inactive'}
-                            </span>
-                          </td>
-                          <td>
-                            <div style={{ display: 'flex', gap: '8px' }}>
-                              <button onClick={() => setViewingManualFile(file)} style={{ padding: '6px', backgroundColor: 'var(--color-blue-50)', color: 'var(--color-blue-700)', borderRadius: '4px' }} title="Preview File"><Search size={16} /></button>
-                              <button onClick={() => handleDeleteFile(file.id)} style={{ padding: '6px', backgroundColor: 'var(--color-red-50)', color: 'var(--color-red-700)', borderRadius: '4px' }} title="Delete File"><Trash2 size={16} /></button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            );
-          })()}
-
-          {activeTab === 'org_structure' && (() => {
-            const orgFiles = files.filter((f) => f.category === 'OrgStructure');
-            return (
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '16px' }}>
-                  <button
-                    className={`admin-btn flex items-center gap-2 ${orgFiles.length >= 1 ? 'bg-blue-300 text-white cursor-not-allowed border-none opacity-70' : 'admin-btn--primary'}`}
-                    onClick={() => {
-                      if (orgFiles.length < 1) {
-                        setFileUploadCategory('OrgStructure');
-                        setIsFileModalOpen(true);
-                      }
-                    }}
-                    disabled={orgFiles.length >= 1}
-                    title={orgFiles.length >= 1 ? 'Maximum 1 image reached. Please delete the current image to upload a new one.' : 'Upload Image'}
-                  >
-                    <Plus size={16} /> Add Image (Max 1)
-                  </button>
-                </div>
-                <div className="admin-table-scroll">
-                  <table className="admin-table">
-                    <thead>
-                      <tr>
-                        <th>Name</th>
-                        <th>Preview</th>
-                        <th>Status</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {orgFiles.length === 0 ? (
-                        <tr>
-                          <td colSpan={4} style={{ textAlign: 'center', padding: '24px', color: 'var(--color-gray-500)' }}>
-                            No organizational structure file uploaded yet. Click "Add Image" above to upload.
-                          </td>
-                        </tr>
-                      ) : (
-                        orgFiles.map((file) => (
-                          <tr
-                            key={file.id}
-                            data-cache-anchor-id={`file:${file.id}`}
-                            className={highlightedId === `file:${file.id}` ? 'ring-2 ring-amber-400 bg-amber-50/40' : undefined}
-                          >
-                            <td style={{ fontWeight: 500 }}>{file.name}</td>
-                            <td>
-                              <ProgressiveImage src={file.file} alt={file.name} className="h-16 w-auto object-contain rounded border border-gray-200" hideOnError />
-                            </td>
-                            <td>
-                              <span className={`admin-badge ${file.is_active ? 'admin-badge--success' : 'admin-badge--error'}`}>
-                                {file.is_active ? 'Active' : 'Inactive'}
-                              </span>
-                            </td>
-                            <td>
-                              <div style={{ display: 'flex', gap: '8px' }}>
-                                <button onClick={() => setViewingManualFile(file)} style={{ padding: '6px', backgroundColor: 'var(--color-blue-50)', color: 'var(--color-blue-700)', borderRadius: '4px' }} title="Preview File"><Search size={16} /></button>
-                                <button onClick={() => handleDeleteFile(file.id)} style={{ padding: '6px', backgroundColor: 'var(--color-red-50)', color: 'var(--color-red-700)', borderRadius: '4px' }} title="Delete File"><Trash2 size={16} /></button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            );
-          })()}
-
-          {activeTab === 'excellence' && (() => {
-            const excellenceFiles = files.filter((f) => f.category === 'Excellence');
-            return (
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '16px' }}>
-                  <button
-                    className={`admin-btn flex items-center gap-2 ${excellenceFiles.length >= 1 ? 'bg-blue-300 text-white cursor-not-allowed border-none opacity-70' : 'admin-btn--primary'}`}
-                    onClick={() => {
-                      if (excellenceFiles.length < 1) {
-                        setFileUploadCategory('Excellence');
-                        setIsFileModalOpen(true);
-                      }
-                    }}
-                    disabled={excellenceFiles.length >= 1}
-                    title={excellenceFiles.length >= 1 ? 'Maximum 1 image reached. Please delete the existing one first to upload a new one.' : 'Upload Image'}
-                  >
-                    {excellenceFiles.length >= 1 ? 'Maximum 1 image reached' : <><Plus size={16} /> Upload Image</>}
-                  </button>
-                </div>
-                <div className="admin-table-scroll">
-                  <table className="admin-table">
-                    <thead>
-                      <tr>
-                        <th>Name</th>
-                        <th>Preview</th>
-                        <th>Status</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {excellenceFiles.map((file) => (
-                        <tr
-                          key={file.id}
-                          data-cache-anchor-id={`file:${file.id}`}
-                          className={highlightedId === `file:${file.id}` ? 'ring-2 ring-amber-400 bg-amber-50/40' : undefined}
-                        >
-                          <td style={{ fontWeight: 500 }}>{file.name}</td>
-                          <td>
-                            <ProgressiveImage src={file.file} alt={file.name} className="h-16 w-auto object-contain rounded border border-gray-200" hideOnError />
-                          </td>
-                          <td>
-                            <span className={`admin-badge ${file.is_active ? 'admin-badge--success' : 'admin-badge--error'}`}>
-                              {file.is_active ? 'Active' : 'Inactive'}
-                            </span>
-                          </td>
-                          <td>
-                            <div style={{ display: 'flex', gap: '8px' }}>
-                              <button onClick={() => setViewingManualFile(file)} style={{ padding: '6px', backgroundColor: 'var(--color-blue-50)', color: 'var(--color-blue-700)', borderRadius: '4px' }} title="Preview File"><Search size={16} /></button>
-                              <button onClick={() => handleDeleteFile(file.id)} style={{ padding: '6px', backgroundColor: 'var(--color-red-50)', color: 'var(--color-red-700)', borderRadius: '4px' }} title="Delete File"><Trash2 size={16} /></button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            );
-          })()}
+          {(activeTab === 'files' || activeTab === 'org_structure' || activeTab === 'excellence') && (
+            <ManagedFilesTab
+              tabKey={activeTab}
+              files={files}
+              highlightedId={highlightedId}
+              onOpenUploadModal={(category) => {
+                setFileUploadCategory(category);
+                setIsFileModalOpen(true);
+              }}
+              onPreviewFile={setViewingManualFile}
+              onDeleteFile={handleDeleteFile}
+            />
+          )}
 
           {activeTab === 'research_references' && (
             <ResearchReferencesManager active={activeTab === 'research_references'} />

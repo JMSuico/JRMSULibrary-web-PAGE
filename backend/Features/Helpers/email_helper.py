@@ -8,6 +8,8 @@ import logging
 import socket
 import threading
 
+from Features.Infrastructure.Resilience.circuit_breaker import CircuitBreaker
+
 logger = logging.getLogger(__name__)
 
 # ============================================================
@@ -86,17 +88,24 @@ def is_email_domain_valid(email: str) -> bool:
 
 def _send_with_retry_sync(email_message, max_retries=2):
     """
-    Synchronous actual send logic.
+    Synchronous actual send logic protected by a Redis circuit breaker.
     """
+    breaker = CircuitBreaker("smtp:gmail", failure_threshold=3, recovery_timeout=120)
+    if not breaker.allow_request():
+        logger.error("SMTP circuit OPEN; fast-failing email send to prevent worker stall.")
+        return False
+
     for attempt in range(max_retries + 1):
         try:
             email_message.send(fail_silently=False)
+            breaker.record_success()
             return True
         except Exception as e:
             logger.warning(f"SMTP send attempt {attempt + 1} failed: {e}")
             # Clear the stale connection so Django creates a fresh one on the next attempt
             email_message.connection = None
             if attempt == max_retries:
+                breaker.record_failure(str(e))
                 logger.error(f"Approval/Reply email completely failed after {max_retries + 1} attempts: {e}")
                 return False
     return False
@@ -224,8 +233,8 @@ def send_reply_with_attachments(to_email: str, to_name: str, subject: str, reply
         for path in attachment_paths:
             try:
                 os.remove(path)
-            except Exception:
-                pass
+            except Exception as cleanup_err:
+                logger.warning("Failed to remove temporary attachment %s: %s", path, cleanup_err)
                 
         logger.info(f"Reply email with {len(attachment_paths)} attachment(s) sent to {to_email}")
         return True
@@ -278,6 +287,10 @@ http://localhost:3000/admin/email
 """
         # Wrap the direct send_mail in a thread to prevent blocking
         def send_admin_alert():
+            breaker = CircuitBreaker("smtp:gmail", failure_threshold=3, recovery_timeout=120)
+            if not breaker.allow_request():
+                logger.error("SMTP circuit OPEN; fast-failing admin alert email to prevent worker stall.")
+                return
             try:
                 send_mail(
                     subject=f"[New Contact] {subject} - from {sender_name}",
@@ -286,7 +299,9 @@ http://localhost:3000/admin/email
                     recipient_list=[settings.EMAIL_HOST_USER],
                     fail_silently=False,
                 )
+                breaker.record_success()
             except Exception as e:
+                breaker.record_failure(str(e))
                 logger.error(f"Failed to send admin alert email: {e}")
                 
         t = threading.Thread(target=send_admin_alert)

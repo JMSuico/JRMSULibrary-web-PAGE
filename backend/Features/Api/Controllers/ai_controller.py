@@ -12,6 +12,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from django.db import close_old_connections, connection
 from django.http import StreamingHttpResponse
+from Features.Helpers.throttles import AIChatRateThrottle
 from Features.Services.Implementations.ai_service import AIService
 
 
@@ -24,6 +25,11 @@ class AIViewSet(viewsets.ViewSet):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.service = AIService()
+
+    def get_throttles(self):
+        if getattr(self, "action", None) in ("chat", "draft_reply"):
+            return [AIChatRateThrottle()]
+        return []
 
     @staticmethod
     def _extract_explicit_idempotency_key(request) -> Optional[str]:

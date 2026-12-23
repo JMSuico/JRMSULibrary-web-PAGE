@@ -38,3 +38,23 @@ class IUserService(ABC):
     @abstractmethod
     def clear_user_sessions(self, user_id: int, current_session_key: str = None):
         pass
+
+    @abstractmethod
+    def check_login_lockout(self, username: str) -> Optional[str]:
+        pass
+
+    @abstractmethod
+    def record_failed_login(self, username: str) -> int:
+        pass
+
+    @abstractmethod
+    def clear_login_lockout(self, username: str) -> None:
+        pass
+
+    @abstractmethod
+    def claim_active_session(self, user: Any, stale_seconds: int = 60) -> bool:
+        pass
+
+    @abstractmethod
+    def send_async_security_email(self, recipient: str, subject: str, message: str) -> None:
+        pass

@@ -1,18 +1,86 @@
-from celery import shared_task
-from Features.Services.Implementations.reference_service import ResearchReferenceService
-from Features.Services.Implementations.contact_service import ContactService
-from Features.Services.Implementations.report_service import ReportService
-from django.contrib.auth import get_user_model
+# [Layer: Services/Implementations] - tasks.py
+import inspect
+import json
+import logging
+import time
 
-@shared_task
-def process_sync_chunk_task(to_create, to_update, to_delete_ids, apply_deletions, user_id=None):
+from celery import Task, shared_task
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.core.management import call_command
+from django.db import DatabaseError, OperationalError, transaction
+
+from Features.Services.Implementations.contact_service import ContactService
+from Features.Services.Implementations.reference_service import ResearchReferenceService
+from Features.Services.Implementations.report_service import ReportService
+
+logger = logging.getLogger(__name__)
+
+DLQ_CACHE_KEY = "celery:dead_letter_queue"
+DLQ_MAX_ENTRIES = 100
+RETRYABLE_EXCEPTIONS = (
+    ConnectionError,
+    TimeoutError,
+    OSError,
+    DatabaseError,
+    OperationalError,
+)
+
+
+class DeadLetterLoggingTask(Task):
+    """Celery Task base class that records exhausted failures to structured logs and bounded cache DLQ."""
+
+    def on_failure(self, exc, task_id, args, kwargs, einfo):
+        entry = {
+            "task_name": self.name,
+            "task_id": str(task_id),
+            "args": repr(args)[:500],
+            "kwargs": repr(kwargs)[:500],
+            "exc": f"{type(exc).__name__}: {exc}"[:500],
+            "failed_at": int(time.time()),
+        }
+        logger.error(
+            "[CELERY_DLQ] Task exhausted retries: %s",
+            json.dumps(entry, default=str),
+            extra={"dead_letter": entry},
+        )
+        try:
+            existing = cache.get(DLQ_CACHE_KEY) or []
+            if not isinstance(existing, list):
+                existing = []
+            existing.insert(0, entry)
+            cache.set(DLQ_CACHE_KEY, existing[:DLQ_MAX_ENTRIES], timeout=7 * 86400)
+        except Exception:
+            pass
+        super().on_failure(exc, task_id, args, kwargs, einfo)
+
+
+@shared_task(
+    bind=True,
+    base=DeadLetterLoggingTask,
+    autoretry_for=RETRYABLE_EXCEPTIONS,
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    max_retries=3,
+)
+def process_sync_chunk_task(self, to_create, to_update, to_delete_ids, apply_deletions, user_id=None):
     service = ResearchReferenceService()
     # Execute the sync commit logic asynchronously
     service.commit_sync(to_create, to_update, to_delete_ids, apply_deletions, user_id=user_id)
     return "Sync chunk processed successfully"
 
-@shared_task
-def process_bulk_reply_task(message_ids, reply_body):
+
+@shared_task(
+    bind=True,
+    base=DeadLetterLoggingTask,
+    autoretry_for=RETRYABLE_EXCEPTIONS,
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    max_retries=3,
+)
+def process_bulk_reply_task(self, message_ids, reply_body):
     service = ContactService()
     results = []
     for msg_id in message_ids:
@@ -23,8 +91,17 @@ def process_bulk_reply_task(message_ids, reply_body):
             results.append({'id': msg_id, 'success': False, 'error': str(e)})
     return results
 
-@shared_task
-def process_single_reply_task(message_id, reply_body, send_to_chatbot=False):
+
+@shared_task(
+    bind=True,
+    base=DeadLetterLoggingTask,
+    autoretry_for=RETRYABLE_EXCEPTIONS,
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    max_retries=3,
+)
+def process_single_reply_task(self, message_id, reply_body, send_to_chatbot=False):
     service = ContactService()
     try:
         service.reply_to_message(message_id, reply_body, send_to_chatbot)
@@ -32,36 +109,60 @@ def process_single_reply_task(message_id, reply_body, send_to_chatbot=False):
     except Exception as e:
         return str(e)
 
-@shared_task
-def generate_report_task(title, report_type, date_range, user_id, report_data):
+
+@shared_task(
+    bind=True,
+    base=DeadLetterLoggingTask,
+    autoretry_for=RETRYABLE_EXCEPTIONS,
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    max_retries=3,
+)
+def generate_report_task(self, title, report_type, date_range, user_id, report_data):
     service = ReportService()
     User = get_user_model()
     user = User.objects.filter(id=user_id).first() if user_id else None
-    
+
     report = service.generate_and_save_report(
         title=title,
         report_type=report_type,
         date_range=date_range,
         generated_by=user,
-        report_data=report_data
+        report_data=report_data,
     )
     return f"Report {report.id} generated"
 
-@shared_task
-def process_bulk_import_task(records):
+
+@shared_task(
+    bind=True,
+    base=DeadLetterLoggingTask,
+    autoretry_for=RETRYABLE_EXCEPTIONS,
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    max_retries=3,
+)
+def process_bulk_import_task(self, records):
     service = ResearchReferenceService()
     created, errors = service.bulk_import_references(records)
     return {'created': created, 'errors': errors}
 
-@shared_task
-def process_bulk_delete_task(ids, user_id=None):
+
+@shared_task(
+    bind=True,
+    base=DeadLetterLoggingTask,
+    autoretry_for=RETRYABLE_EXCEPTIONS,
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    max_retries=3,
+)
+def process_bulk_delete_task(self, ids, user_id=None):
     service = ResearchReferenceService()
     success, result = service.bulk_delete_references(ids, user_id=user_id)
     return result
-# [Layer: Services/Implementations] - tasks_bulk.py
-import inspect
-from celery import shared_task
-from django.db import transaction
+
 
 def get_service_for_type(entity_type):
     if entity_type == 'USER':
@@ -214,21 +315,68 @@ def _execute_bulk_hard_delete(ids, user_id=None) -> dict:
     }
 
 
-@shared_task
-def generic_bulk_delete_task(entity_type, ids, user_id=None):
-    result = _execute_bulk_delete(entity_type, ids, user_id=user_id)
-    if result["errors"] == [f"Unknown entity type {entity_type}"]:
-        return f"Unknown entity type {entity_type}"
-    return f"Successfully deleted {result['deleted_count']} {entity_type}s. Errors: {result['error_count']}"
+@shared_task(
+    bind=True,
+    base=DeadLetterLoggingTask,
+    autoretry_for=RETRYABLE_EXCEPTIONS,
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    max_retries=3,
+)
+def generic_bulk_delete_task(self, entity_type, ids, user_id=None):
+    return _execute_bulk_delete(entity_type, ids, user_id=user_id)
 
 
-@shared_task
-def generic_bulk_restore_task(ids, user_id=None):
-    result = _execute_bulk_restore(ids, user_id=user_id)
-    return f"Restored {result['restored_count']} items"
+@shared_task(
+    bind=True,
+    base=DeadLetterLoggingTask,
+    autoretry_for=RETRYABLE_EXCEPTIONS,
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    max_retries=3,
+)
+def generic_bulk_restore_task(self, ids, user_id=None):
+    return _execute_bulk_restore(ids, user_id=user_id)
 
 
-@shared_task
-def generic_bulk_hard_delete_task(ids, user_id=None):
-    result = _execute_bulk_hard_delete(ids, user_id=user_id)
-    return f"Hard deleted {result['deleted_count']} items"
+@shared_task(
+    bind=True,
+    base=DeadLetterLoggingTask,
+    autoretry_for=RETRYABLE_EXCEPTIONS,
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    max_retries=3,
+)
+def generic_bulk_hard_delete_task(self, ids, user_id=None):
+    return _execute_bulk_hard_delete(ids, user_id=user_id)
+
+
+@shared_task(
+    bind=True,
+    base=DeadLetterLoggingTask,
+    autoretry_for=RETRYABLE_EXCEPTIONS,
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    max_retries=3,
+)
+def cleanup_temp_files_task(self):
+    call_command("cleanup_temp_files")
+    return "cleanup_temp_files_complete"
+
+
+@shared_task(
+    bind=True,
+    base=DeadLetterLoggingTask,
+    autoretry_for=RETRYABLE_EXCEPTIONS,
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    max_retries=3,
+)
+def ensure_partitions_task(self):
+    call_command("ensure_partitions", months_ahead=3)
+    return "ensure_partitions_complete"

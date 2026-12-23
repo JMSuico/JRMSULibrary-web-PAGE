@@ -60,6 +60,9 @@ digraph perform_challenge_gate {
 - **Backend Flowchain:** `Route -> Controller (HTTP validation only) -> Service (Orchestration) -> Strategy/Helper (Pure domain/scoring logic) -> Repository (ORM/SQL queries) -> Model`.
 - **Open/Closed & Strategy Pattern:** Route pluggable behaviors (AI providers, extractors, rankers) through Strategy/Registry interfaces instead of sprawling `if/elif` spaghetti.
 - **Zero Duplication / Zero Redundancy / Zero Spaghetti:** Consolidate repeated regexes, helpers, and queries into a single canonical module. Remove dead code, unused imports, `any` types, and emojis in code/logs.
+- **Self-Documenting Naming & Readable Control Flow:** Use domain-clear identifiers (no cryptic 1–2 letter abbreviations like `d`, `q`, `o`, `c`, `st`, `err1`), flat guard clauses / early returns (no >3-level `if/else` pyramids), and small, boring, single-purpose functions (no god-files or "Don't Touch It" spaghetti).
+- **React/TypeScript State Purity:** Derive state directly during render; never use redundant `useEffect` state-syncing or `!0` tricks.
+- **Python/Django Hygiene:** Use named status constants/enums (no magic status numbers), `Decimal` for monetary/fine math, `save(update_fields=...)` for targeted writes, pure extracted math/business helpers, and explicit error handling (never silent blanket `except Exception` swallowing).
 
 ### 2. Database, Schema, Migrations & Production Query Safety
 - **Schema & Migrations:** Run migration drift checks (`python manage.py makemigrations --check --dry-run` or stack equivalent). Migrations must be idempotent and bounded.
