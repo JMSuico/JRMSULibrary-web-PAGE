@@ -59,6 +59,16 @@ def _find_ebook_fallback_by_basename(search_roots, req_basename: str, clean_rel:
     return None
 
 
+def _apply_media_cache_policy(resp, clean_rel: str):
+    """Prevent edge/proxy caching of protected e_resources while allowing public asset caching."""
+    normalized = (clean_rel or "").replace("\\", "/").lstrip("/").lower()
+    if normalized.startswith("e_resources/"):
+        resp["Cache-Control"] = "private, no-store"
+    else:
+        resp["Cache-Control"] = "public, no-transform, max-age=86400"
+    return resp
+
+
 def secure_media_serve(request, path, document_root=None, show_indexes=False):
     """
     Hardened media file server that injects anti-download and security headers
@@ -193,7 +203,7 @@ def secure_media_serve(request, path, document_root=None, show_indexes=False):
         resp["X-Accel-Buffering"] = "no"
         resp["X-Content-Type-Options"] = "nosniff"
         resp["Content-Disposition"] = "inline"
-        resp["Cache-Control"] = "public, no-transform, max-age=86400"
+        _apply_media_cache_policy(resp, clean_rel)
         resp["ETag"] = etag
         resp["Last-Modified"] = last_modified
         resp["Vary"] = "Range"

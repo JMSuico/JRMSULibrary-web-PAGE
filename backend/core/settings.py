@@ -121,6 +121,7 @@ MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
+    "Features.Infrastructure.Database.replica_router.ReplicaPinningMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -239,6 +240,21 @@ elif DB_ENGINE == "postgresql":
             "CONN_HEALTH_CHECKS": True,
         }
     }
+    _use_replica = os.environ.get("USE_DB_REPLICA", "False").lower() in ("true", "1", "yes")
+    _pg_replica_host = (os.environ.get("DB_REPLICA_HOST") or "db-standby").strip()
+    if _use_replica and _pg_replica_host and _pg_replica_host != _pg_host:
+        DATABASES["replica"] = {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": os.environ.get("DB_NAME", "JRMSUKatipunanCampusLibrary"),
+            "USER": os.environ.get("DB_USER", "postgres"),
+            "PASSWORD": os.environ.get("DB_PASSWORD", ""),
+            "HOST": _pg_replica_host,
+            "PORT": os.environ.get("DB_REPLICA_PORT", os.environ.get("DB_PORT", "5432")),
+            "CONN_MAX_AGE": 60,
+            "CONN_HEALTH_CHECKS": True,
+            "OPTIONS": {"connect_timeout": 3},
+        }
+        DATABASE_ROUTERS = ["Features.Infrastructure.Database.replica_router.ReadReplicaRouter"]
 
 else:
     # Fallback: default MSSQL with Windows Auth
@@ -526,6 +542,24 @@ CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = 'Asia/Manila'
+CELERY_TASK_ACKS_LATE = True
+CELERY_TASK_REJECT_ON_WORKER_LOST = True
+
+try:
+    from celery.schedules import crontab as _celery_crontab
+except ImportError:
+    _celery_crontab = None
+
+CELERY_BEAT_SCHEDULE = {
+    "cleanup-temp-files-daily": {
+        "task": "Features.Services.Implementations.tasks.cleanup_temp_files_task",
+        "schedule": _celery_crontab(hour=3, minute=0) if _celery_crontab else 86400.0,
+    },
+    "ensure-partitions-weekly": {
+        "task": "Features.Services.Implementations.tasks.ensure_partitions_task",
+        "schedule": _celery_crontab(day_of_week="sun", hour=2, minute=0) if _celery_crontab else 604800.0,
+    },
+}
 
 # Prevent 500 Internal Server errors when Redis is not running (e.g. Render deployments)
 if os.environ.get('USE_CELERY', 'False').lower() != 'true':

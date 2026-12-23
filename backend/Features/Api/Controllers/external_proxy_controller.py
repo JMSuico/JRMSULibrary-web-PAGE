@@ -5,12 +5,46 @@
 import html
 import logging
 import os
+import urllib.error
+import urllib.request
 
 from django.http import HttpResponse
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAdminUser, IsAuthenticated
 
+from Features.Infrastructure.Resilience.circuit_breaker import CircuitBreaker
+
 logger = logging.getLogger(__name__)
+
+
+def probe_external_portal(service_id: str, url: str, timeout: float = 2.5) -> str:
+    """Non-blocking circuit-protected reachability probe for external portals."""
+    if not str(url).startswith("https://"):
+        raise ValueError("External portal probe URL must use HTTPS.")
+
+    breaker = CircuitBreaker(f"external:{service_id}", failure_threshold=3, recovery_timeout=60)
+    if not breaker.allow_request():
+        return "circuit_open"
+
+    try:
+        req = urllib.request.Request(url, method="HEAD")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status < 500:
+                breaker.record_success()
+                return "reachable"
+            breaker.record_failure(f"upstream_{resp.status}")
+            return "degraded"
+    except urllib.error.HTTPError as http_err:
+        if http_err.code < 500:
+            breaker.record_success()
+            return "reachable"
+        breaker.record_failure(f"upstream_{http_err.code}")
+        logger.warning("External portal %s returned HTTP %s", service_id, http_err.code)
+        return "degraded"
+    except Exception as exc:
+        breaker.record_failure(str(exc))
+        logger.warning("External portal probe failed for %s: %s", service_id, exc)
+        return "unreachable"
 
 
 def _render_gateway_html(

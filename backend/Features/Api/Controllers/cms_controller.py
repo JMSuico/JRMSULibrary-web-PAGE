@@ -9,19 +9,40 @@ from Features.Api.Serializers.cms_serializers import (
     ManagedLinkSerializer, ManagedFileSerializer
 )
 
+from Features.Helpers.cms_cache_helper import CMSCacheHelper
 from Features.Services.Implementations import (
     NewlyAcquiredBookService, LibraryInteriorImageService,
     EResourceDepartmentService, EResourceFileService,
     PageContentService, PageImageService,
     ManagedLinkService, ManagedFileService
 )
+
+
+def _cached_public_list_response(request, resource: str, compute_fn, *, vary_on_host: bool = False):
+    """Serve versioned cached responses to anonymous visitors while bypassing cache for authenticated staff."""
+    user = getattr(request, "user", None)
+    if user is not None and getattr(user, "is_authenticated", False):
+        return Response(compute_fn())
+    data = CMSCacheHelper.get_or_set_public_list(
+        resource,
+        compute_fn,
+        request=request,
+        vary_on_host=vary_on_host,
+    )
+    return Response(data)
+
+
 class NewlyAcquiredBookViewSet(viewsets.ViewSet):
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.service = NewlyAcquiredBookService()
     def list(self, request):
-        return Response(NewlyAcquiredBookSerializer(self.service.get_all_books(), many=True).data)
+        return _cached_public_list_response(
+            request,
+            "books",
+            lambda: NewlyAcquiredBookSerializer(self.service.get_all_books(), many=True).data,
+        )
     def retrieve(self, request, pk=None):
         item = self.service.get_book_by_id(pk)
         return Response(NewlyAcquiredBookSerializer(item).data) if item else Response(status=404)
@@ -64,10 +85,13 @@ class LibraryInteriorImageViewSet(viewsets.ViewSet):
         return super().get_throttles()
 
     def list(self, request):
-        if not request.user.is_authenticated:
-            data = self.service.get_gallery_images()
-        else:
-            data = self.service.get_all()
+        if not (getattr(request, "user", None) and request.user.is_authenticated):
+            return _cached_public_list_response(
+                request,
+                "gallery",
+                lambda: LibraryInteriorImageSerializer(self.service.get_gallery_images(), many=True).data,
+            )
+        data = self.service.get_all()
         return Response(LibraryInteriorImageSerializer(data, many=True).data)
 
     def create(self, request, *args, **kwargs):
@@ -116,8 +140,16 @@ class EResourceDepartmentViewSet(viewsets.ViewSet):
 
     def list(self, request):
         # Always return root-level departments; the serializer recursively nests children
-        data = self.service.get_departments()
-        return Response(EResourceDepartmentSerializer(data, many=True, context={'request': request}).data)
+        return _cached_public_list_response(
+            request,
+            "eresource_departments",
+            lambda: EResourceDepartmentSerializer(
+                self.service.get_departments(),
+                many=True,
+                context={'request': request},
+            ).data,
+            vary_on_host=True,
+        )
 
     def create(self, request, *args, **kwargs):
         ser = EResourceDepartmentSerializer(data=request.data)
@@ -160,10 +192,13 @@ class EResourceFileViewSet(viewsets.ViewSet):
         return super().get_throttles()
 
     def list(self, request):
-        if not request.user.is_authenticated:
-            data = self.service.get_all_files()
-        else:
-            data = self.service.get_all()
+        if not (getattr(request, "user", None) and request.user.is_authenticated):
+            return _cached_public_list_response(
+                request,
+                "eresource_files",
+                lambda: EResourceFileSerializer(self.service.get_all_files(), many=True).data,
+            )
+        data = self.service.get_all()
         return Response(EResourceFileSerializer(data, many=True).data)
 
     def create(self, request, *args, **kwargs):
@@ -210,8 +245,11 @@ class PageContentViewSet(viewsets.ViewSet):
         super().__init__(**kwargs)
         self.service = PageContentService()
     def list(self, request):
-        content = self.service.get_all_content()
-        return Response(PageContentSerializer(content, many=True).data)
+        return _cached_public_list_response(
+            request,
+            "page_content",
+            lambda: PageContentSerializer(self.service.get_all_content(), many=True).data,
+        )
 
     @action(detail=False, methods=['post'], url_path='import-defaults')
     def import_defaults(self, request):
@@ -263,7 +301,11 @@ class PageImageViewSet(viewsets.ViewSet):
         super().__init__(**kwargs)
         self.service = PageImageService()
     def list(self, request):
-        return Response(PageImageSerializer(self.service.get_all_images(), many=True).data)
+        return _cached_public_list_response(
+            request,
+            "page_images",
+            lambda: PageImageSerializer(self.service.get_all_images(), many=True).data,
+        )
 
 
 class ManagedLinkViewSet(viewsets.ViewSet):
@@ -278,10 +320,13 @@ class ManagedLinkViewSet(viewsets.ViewSet):
         return [permissions.IsAuthenticated()]
 
     def list(self, request):
-        if not request.user.is_authenticated:
-            data = self.service.get_all_links()
-        else:
-            data = self.service.get_all()
+        if not (getattr(request, "user", None) and request.user.is_authenticated):
+            return _cached_public_list_response(
+                request,
+                "managed_links",
+                lambda: ManagedLinkSerializer(self.service.get_all_links(), many=True).data,
+            )
+        data = self.service.get_all()
         return Response(ManagedLinkSerializer(data, many=True).data)
 
     def create(self, request, *args, **kwargs):
@@ -360,10 +405,13 @@ class ManagedFileViewSet(viewsets.ViewSet):
         return [permissions.IsAuthenticated()]
 
     def list(self, request):
-        if not request.user.is_authenticated:
-            data = self.service.get_all_files()
-        else:
-            data = self.service.get_all()
+        if not (getattr(request, "user", None) and request.user.is_authenticated):
+            return _cached_public_list_response(
+                request,
+                "managed_files",
+                lambda: ManagedFileSerializer(self.service.get_all_files(), many=True).data,
+            )
+        data = self.service.get_all()
         return Response(ManagedFileSerializer(data, many=True).data)
 
     def get_throttles(self):

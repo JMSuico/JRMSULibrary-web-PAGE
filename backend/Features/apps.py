@@ -1,7 +1,18 @@
+import logging
 from django.apps import AppConfig
 from django.db.models.signals import post_save, post_delete
 
+logger = logging.getLogger(__name__)
+
 BOOT_LOCK_TTL_SECONDS = 30 * 24 * 60 * 60  # 30 days; scoped by container boot ID
+
+
+def should_clear_sessions_on_boot(env=None) -> bool:
+    """Only wipe DB sessions on boot when explicitly opted in (disabled for multi-replica stacks)."""
+    import os as _os
+
+    source = _os.environ if env is None else env
+    return str(source.get("CLEAR_SESSIONS_ON_BOOT", "False")).strip().lower() in ("true", "1", "yes")
 
 
 def _get_container_boot_id() -> str:
@@ -53,7 +64,7 @@ class FeaturesConfig(AppConfig):
                 should_clear = False
                 should_bootstrap = False
 
-            if should_clear:
+            if should_clear and should_clear_sessions_on_boot():
                 try:
                     from Features.Repositories.Implementations.user_repository import UserRepository
                     repo = UserRepository()
@@ -78,8 +89,8 @@ class FeaturesConfig(AppConfig):
                     finally:
                         try:
                             connection.close()
-                        except Exception:
-                            pass
+                        except Exception as close_exc:
+                            logger.debug("Post-boot connection.close() warning: %s", close_exc)
 
                     try:
                         from Features.Helpers.autonomous_knowledge_daemon import AutonomousKnowledgeDaemon

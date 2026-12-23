@@ -388,8 +388,8 @@ class OCRTextExtractor:
                         pno = reader.get_destination_page_number(item)
                         if pno is not None:
                             page_str = f" (p. {pno + 1})"
-                    except Exception:
-                        pass
+                    except Exception as dest_err:
+                        logger.debug("[PDF Extractor] Outline destination page lookup skipped: %s", dest_err)
                     toc_lines.append(f"{indent}- {str(title).strip()}{page_str}")
 
         return toc_lines
@@ -443,6 +443,89 @@ class OCRTextExtractor:
         calculated_pages = (page_breaks + 1) if page_breaks > 0 else max(1, math.ceil(word_count / 350))
 
         return extracted_text, headings, calculated_pages
+
+    @classmethod
+    def _flatten_annotation_tree(
+        cls,
+        raw_annots: Any,
+        file_path: str = "",
+        page_num: int = 0,
+        _visited: Optional[Set[int]] = None,
+    ) -> List[str]:
+        """Flattens PDF /Annots references and nested /Kids into stripped text entries."""
+        if not raw_annots:
+            return []
+        visited = _visited if _visited is not None else set()
+
+        if hasattr(raw_annots, "get_object"):
+            container_id = id(raw_annots)
+            if container_id in visited:
+                return []
+            visited.add(container_id)
+            try:
+                raw_annots = raw_annots.get_object()
+            except Exception as annot_err:
+                logger.warning(
+                    "[PDF Extractor] Skipping unreadable annotation container on page %d of %s: %s",
+                    page_num,
+                    file_path,
+                    annot_err,
+                )
+                return []
+
+        if isinstance(raw_annots, dict):
+            raw_annots = [raw_annots]
+        if not isinstance(raw_annots, (list, tuple)):
+            return []
+
+        results: List[str] = []
+        for annot_ref in raw_annots:
+            ref_id = id(annot_ref)
+            if ref_id in visited:
+                continue
+            visited.add(ref_id)
+            try:
+                annot_obj = annot_ref.get_object() if hasattr(annot_ref, "get_object") else annot_ref
+            except Exception as annot_err:
+                logger.warning(
+                    "[PDF Extractor] Skipping unreadable annotation on page %d of %s: %s",
+                    page_num,
+                    file_path,
+                    annot_err,
+                )
+                continue
+
+            if annot_obj is not annot_ref and isinstance(annot_obj, (dict, list, tuple)):
+                obj_id = id(annot_obj)
+                if obj_id in visited:
+                    continue
+                visited.add(obj_id)
+
+            if isinstance(annot_obj, (list, tuple)):
+                results.extend(cls._flatten_annotation_tree(annot_obj, file_path, page_num, visited))
+                continue
+            if not isinstance(annot_obj, dict):
+                continue
+
+            for key in ("/Contents", "/Subj", "/T"):
+                val = annot_obj.get(key)
+                if isinstance(val, str) and val.strip():
+                    results.append(val.strip())
+
+            kids = annot_obj.get("/Kids")
+            if kids:
+                results.extend(cls._flatten_annotation_tree(kids, file_path, page_num, visited))
+
+        return results
+
+    @classmethod
+    def _extract_page_annotation_text(cls, page: Any, page_num: int, file_path: str) -> str:
+        """Extracts fallback text from PDF page /Annots without deep nesting."""
+        annots = page.get("/Annots") if hasattr(page, "get") else None
+        if not annots:
+            return ""
+        texts = cls._flatten_annotation_tree(annots, file_path=file_path, page_num=page_num)
+        return "\n".join(texts)
 
     @classmethod
     def extract_from_pdf(cls, file_path: str) -> Dict[str, Any]:
@@ -570,22 +653,7 @@ class OCRTextExtractor:
                         pt = page.extract_text() or ""
                         stripped = pt.strip()
                         if not stripped:
-                            # Fallback for scanned/annotated pages: inspect PDF annotations (/Annots)
-                            annots = page.get("/Annots")
-                            if annots:
-                                annot_texts: List[str] = []
-                                for annot_ref in annots:
-                                    try:
-                                        annot_obj = annot_ref.get_object() if hasattr(annot_ref, "get_object") else annot_ref
-                                        if isinstance(annot_obj, dict):
-                                            for k in ("/Contents", "/Subj", "/T"):
-                                                v = annot_obj.get(k)
-                                                if isinstance(v, str) and v.strip():
-                                                    annot_texts.append(v.strip())
-                                    except Exception:
-                                        continue
-                                if annot_texts:
-                                    stripped = "\n".join(annot_texts)
+                            stripped = cls._extract_page_annotation_text(page, idx + 1, file_path)
                         if stripped:
                             remaining = cls.MAX_EXTRACTED_CHARS - collected_chars
                             if len(stripped) > remaining:
@@ -805,8 +873,8 @@ class OCRTextExtractor:
                 with open(path_obj, "r", encoding=encoding, errors="replace") as f:
                     extracted_text = f.read()
                 break
-            except Exception:
-                continue
+            except Exception as enc_err:
+                logger.debug("[TXT Extractor] Encoding %s failed for %s: %s", encoding, file_path, enc_err)
 
         extracted_text = cls._clean_text(extracted_text)
         word_count = len(extracted_text.split())

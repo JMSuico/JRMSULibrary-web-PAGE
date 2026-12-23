@@ -13,7 +13,6 @@ import {
   X,
 } from 'lucide-react';
 import { MetricCard } from '@/src/Features/Admin/components/MetricCard';
-import { DragDropFileUpload } from '@/src/Components/Shared/DragDropFileUpload';
 import { contactApi, ContactMessage } from '@/src/Endpoints/contactApi';
 import { useUndoDelete } from '@/src/Hooks/useUndoDelete';
 import { UndoDeleteToast } from '@/src/Components/Shared/UndoDeleteToast';
@@ -40,79 +39,12 @@ import {
   ReservationRoomName,
   normalizeRoomAvailability,
 } from '@/src/Endpoints/settingsApi';
-
-interface AttachmentUploaderProps {
-  file: File;
-  onComplete: (id: string) => void;
-  onError: (err: string) => void;
-  onRemove: () => void;
-}
-
-const AttachmentUploader: React.FC<AttachmentUploaderProps> = ({ file, onComplete, onError, onRemove }) => {
-  const [progress, setProgress] = useState(0);
-  const [status, setStatus] = useState<'uploading' | 'completed' | 'error' | 'paused'>('uploading');
-
-  useEffect(() => {
-    let isCancelled = false;
-
-    const startUpload = async () => {
-      setStatus('uploading');
-      try {
-        const res = await contactApi.uploadAttachment(file, (p) => {
-          if (!isCancelled) setProgress(p);
-        });
-        if (!isCancelled) {
-          setProgress(100);
-          setStatus('completed');
-          onComplete(res.file_id);
-        }
-      } catch (err: unknown) {
-        if (!isCancelled) {
-          setStatus('error');
-          onError(err instanceof Error ? err.message : 'Upload failed');
-        }
-      }
-    };
-
-    if (navigator.onLine) {
-      startUpload();
-    } else {
-      setStatus('paused');
-    }
-
-    const handleOffline = () => setStatus('paused');
-    const handleOnline = () => {
-      setStatus((prev) => {
-        if (prev === 'paused' || prev === 'error') {
-          startUpload();
-          return 'uploading';
-        }
-        return prev;
-      });
-    };
-
-    window.addEventListener('offline', handleOffline);
-    window.addEventListener('online', handleOnline);
-    return () => {
-      isCancelled = true;
-      window.removeEventListener('offline', handleOffline);
-      window.removeEventListener('online', handleOnline);
-    };
-  }, [file]);
-
-  return (
-    <div className="flex flex-col gap-1 mt-2 text-xs bg-gray-50 p-2 rounded border border-gray-100 relative pr-6">
-      <div className="flex justify-between text-gray-700">
-        <span className="truncate max-w-[250px] font-medium">{file.name}</span>
-        <span className="font-semibold">{status === 'uploading' ? `${progress}%` : status === 'completed' ? 'Done' : status === 'paused' ? 'Paused (Offline)' : 'Failed'}</span>
-      </div>
-      <div className="w-full bg-gray-200 rounded-full h-1.5 mt-1">
-        <div className={`h-1.5 rounded-full transition-all duration-300 ${status === 'completed' ? 'bg-green-500' : status === 'error' ? 'bg-red-500' : status === 'paused' ? 'bg-orange-500' : 'bg-blue-500'}`} style={{ width: `${progress}%` }}></div>
-      </div>
-      <button onClick={onRemove} className="absolute right-2 top-2 text-gray-400 hover:text-red-500" aria-label="Remove attachment">&times;</button>
-    </div>
-  );
-};
+import {
+  resolveRoomAvailability,
+  computeNextRoomAvailability,
+} from './email/emailRoomUtils';
+import { RoomAvailabilityPanel } from './email/RoomAvailabilityPanel';
+import { EmailReplyModal, type ReplyModalState } from './email/EmailReplyModal';
 
 export function EmailMessage() {
   const [searchQuery, setSearchQuery] = usePersistentState<string>('admin:email:search', '', {
@@ -139,15 +71,13 @@ export function EmailMessage() {
   const { showToast, upsertToast, updateToast, removeToast } = useToast();
   const [isRemoving, setIsRemoving] = useState(false);
   const [isBulkUpdating, setIsBulkUpdating] = useState(false);
-  const [replyModal, setReplyModal] = useState<{ message: ContactMessage; body: string; attachments: { uid: string; file: File; id?: string }[] } | null>(null);
+  const [replyModal, setReplyModal] = useState<ReplyModalState | null>(null);
   const [bulkReplyModal, setBulkReplyModal] = useState<{ body: string } | null>(null);
   const [viewMessageModal, setViewMessageModal] = useState<ContactMessage | null>(null);
   const [actionLoading, setActionLoading] = useState<{ id: number; action: string } | null>(null);
   const [isDraftingAI, setIsDraftingAI] = useState(false);
   const draftAbortRef = useRef<AbortController | null>(null);
-  const [roomAvailability, setRoomAvailability] = useState<Record<string, boolean>>(() =>
-    normalizeRoomAvailability(),
-  );
+  const [pendingRoomAvailability, setPendingRoomAvailability] = useState<Record<string, boolean> | null>(null);
   const [selectedRoom, setSelectedRoom] = usePersistentState<ReservationRoomName>(
     'admin:email:selectedRoom',
     RESERVATION_ROOMS[0],
@@ -184,7 +114,11 @@ export function EmailMessage() {
     }
   }, [error, showToast]);
 
-  const { data: cachedSettings, refetch: refetchSettings } = useCachedQuery<SiteSettings>({
+  const {
+    data: cachedSettings,
+    refetch: refetchSettings,
+    mutate: mutateSettings,
+  } = useCachedQuery<SiteSettings>({
     key: 'admin:settings',
     fetcher: () => settingsApi.getSettings(),
     staleTimeMs: 60_000,
@@ -192,28 +126,29 @@ export function EmailMessage() {
     persistStorage: true,
   });
 
-  useEffect(() => {
-    if (cachedSettings) {
-      setRoomAvailability(normalizeRoomAvailability(cachedSettings.room_availability));
-    }
-  }, [cachedSettings]);
+  const roomAvailability = useMemo(
+    () => resolveRoomAvailability(pendingRoomAvailability, cachedSettings?.room_availability),
+    [pendingRoomAvailability, cachedSettings?.room_availability],
+  );
 
   const handleToggleRoomAvailability = async () => {
     if (isUpdatingRoom) return;
     captureNow();
     const previousMap = roomAvailability;
-    const currentAvailable = previousMap[selectedRoom] ?? true;
-    const nextAvailable = !currentAvailable;
-    const updatedMap: Record<string, boolean> = {
-      ...previousMap,
-      [selectedRoom]: nextAvailable,
-    };
+    const previousOverride = pendingRoomAvailability;
+    const { nextAvailable, updatedMap } = computeNextRoomAvailability(previousMap, selectedRoom);
 
-    setRoomAvailability(updatedMap);
+    setPendingRoomAvailability(updatedMap);
     setIsUpdatingRoom(true);
     try {
       const saved = await settingsApi.updateSettings({ room_availability: updatedMap });
-      setRoomAvailability(normalizeRoomAvailability(saved.room_availability ?? updatedMap));
+      const confirmedMap = normalizeRoomAvailability(saved.room_availability ?? updatedMap);
+      mutateSettings((prev) => ({
+        ...(prev ?? saved),
+        ...saved,
+        room_availability: confirmedMap,
+      }));
+      setPendingRoomAvailability(null);
       markLocalSave();
       revalidateCacheByPrefix('admin:settings');
       showToast(
@@ -221,7 +156,7 @@ export function EmailMessage() {
         nextAvailable ? 'success' : 'info',
       );
     } catch (err: unknown) {
-      setRoomAvailability(previousMap);
+      setPendingRoomAvailability(previousOverride);
       const errorMessage = err instanceof Error ? err.message : 'Failed to update room availability';
       showToast(errorMessage, 'error');
     } finally {
@@ -849,40 +784,13 @@ export function EmailMessage() {
             <div className="h-6 w-px bg-gray-200 shrink-0" />
 
             {/* Room/Table Availability Switcher */}
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-semibold text-gray-500 whitespace-nowrap">
-                Room/Table:
-              </span>
-              <ScrollableSelect
-                value={selectedRoom}
-                onChange={(val) => setSelectedRoom(val as ReservationRoomName)}
-                options={RESERVATION_ROOMS.map((room) => ({ value: room, label: room }))}
-                ariaLabel="Room or table availability"
-                menuMaxHeightClass="max-h-52"
-                className="min-w-[210px]"
-              />
-              <button
-                type="button"
-                onClick={handleToggleRoomAvailability}
-                disabled={isUpdatingRoom}
-                aria-pressed={roomAvailability[selectedRoom] ?? true}
-                title={`Toggle ${selectedRoom} availability`}
-                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait ${
-                  (roomAvailability[selectedRoom] ?? true)
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                    : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200/70'
-                }`}
-              >
-                <span
-                  className={`w-2 h-2 rounded-full shrink-0 ${
-                    (roomAvailability[selectedRoom] ?? true) ? 'bg-emerald-500' : 'bg-slate-400'
-                  }`}
-                />
-                <span className="whitespace-nowrap">
-                  {(roomAvailability[selectedRoom] ?? true) ? 'Available' : 'Unavailable'}
-                </span>
-              </button>
-            </div>
+            <RoomAvailabilityPanel
+              selectedRoom={selectedRoom}
+              onSelectRoom={setSelectedRoom}
+              roomAvailability={roomAvailability}
+              isUpdating={isUpdatingRoom}
+              onToggle={handleToggleRoomAvailability}
+            />
           </div>
         </div>
 
@@ -1130,195 +1038,94 @@ export function EmailMessage() {
       </div>
 
       {/* SMTP Reply Modal */}
-      {replyModal && createPortal(
-        <div className="fixed backdrop-blur-sm inset-0 bg-black/60 flex items-center justify-center z-[9999] p-4 animate-modal-overlay" onClick={() => !isSendingReply && closeReplyModal()}>
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden" onClick={(e) => e.stopPropagation()}>
-            <div className="bg-gradient-to-r from-green-600 to-emerald-500 p-5 flex justify-between items-start">
-              <div>
-                <h2 className="text-xl font-bold text-white flex items-center gap-2">
-                  <Reply size={20} /> Reply to {replyModal.message.name}
-                </h2>
-                <p className="text-green-100 text-sm mt-1">Sending via katipunan.library@jrmsu.edu.ph</p>
-              </div>
-              {!isSendingReply && (
-                <button onClick={closeReplyModal} className="text-green-100 hover:text-white" aria-label="Close">&times;</button>
-              )}
-            </div>
-            <div className="p-5">
-              <div className="mb-3 text-sm bg-gray-50 rounded-lg p-3 border border-gray-100">
-                <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-1">Original Message</p>
-                <p className="font-medium text-gray-800">{replyModal.message.subject || 'No Subject'}</p>
-                <p className="text-gray-600 text-xs mt-1 line-clamp-3">{replyModal.message.message}</p>
-              </div>
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <label className="block text-sm font-semibold text-gray-700">Your Reply</label>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      disabled={isDraftingAI}
-                      onClick={handleAutoDraftReply}
-                      className="text-[10px] sm:text-xs px-2 py-1 bg-emerald-50 text-emerald-700 font-medium rounded hover:bg-emerald-100 border border-emerald-200 transition-colors flex items-center gap-1 disabled:opacity-50"
-                      title="Auto-draft contextual reply with AI"
-                    >
-                      {isDraftingAI ? (
-                        <div className="w-3 h-3 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin" />
-                      ) : (
-                        <span className="material-symbols-outlined text-[14px]">auto_awesome</span>
-                      )}
-                      Auto-Draft
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const vitalText = `Here are the institutional credentials for VitalSource Bookshelf:\n\nEmail: jrmsukclibrary@gmail.com\nPassword: Jrmsukclibrary@19\n\nPlease visit https://bookshelf.vitalsource.com/signin to login.`;
-                        setReplyModal({ ...replyModal, body: replyModal.body ? replyModal.body + '\n\n' + vitalText : vitalText });
-                      }}
-                      className="text-[10px] sm:text-xs px-2 py-1 bg-blue-50 text-blue-700 font-medium rounded hover:bg-blue-100 border border-blue-200 transition-colors flex items-center gap-1"
-                      title="Insert VitalSource Credentials"
-                    >
-                      <span className="material-symbols-outlined text-[14px]">menu_book</span>
-                      VitalSource
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const scholaarText = `Here are the institutional credentials for Scholaar:\n\nUsername: jrmsukc\nPassword: scholaar\n\nPlease visit http://scholaar.com/University/HomePage.aspx to login.`;
-                        setReplyModal({ ...replyModal, body: replyModal.body ? replyModal.body + '\n\n' + scholaarText : scholaarText });
-                      }}
-                      className="text-[10px] sm:text-xs px-2 py-1 bg-amber-50 text-amber-700 font-medium rounded hover:bg-amber-100 border border-amber-200 transition-colors flex items-center gap-1"
-                      title="Insert Scholaar Credentials"
-                    >
-                      <span className="material-symbols-outlined text-[14px]">school</span>
-                      Scholaar
-                    </button>
-                  </div>
-                </div>
-                <textarea
-                  rows={6}
-                  disabled={isSendingReply}
-                  className="w-full border border-gray-200 rounded-lg px-3 py-2.5 text-sm resize-none focus:ring-2 focus:ring-green-500 focus:border-transparent outline-none disabled:opacity-60"
-                  placeholder="Type your reply here..."
-                  maxLength={1000}
-                  value={replyModal.body}
-                  onChange={(e) => setReplyModal({ ...replyModal, body: e.target.value })}
-                />
-              </div>
+      {replyModal && (
+        <EmailReplyModal
+          replyModal={replyModal}
+          isSendingReply={isSendingReply}
+          isDraftingAI={isDraftingAI}
+          onClose={closeReplyModal}
+          onAutoDraft={handleAutoDraftReply}
+          onChangeBody={(body) =>
+            setReplyModal((prev) => (prev ? { ...prev, body } : prev))
+          }
+          onAddAttachments={(files) => {
+            const newFiles = files.map((f, i) => ({
+              uid: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 8)}`,
+              file: f,
+            }));
+            setReplyModal((prev) =>
+              prev ? { ...prev, attachments: [...prev.attachments, ...newFiles] } : prev,
+            );
+          }}
+          onAttachmentComplete={(uid, id) => {
+            setReplyModal((prev) => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                attachments: prev.attachments.map((item) =>
+                  item.uid === uid ? { ...item, id } : item,
+                ),
+              };
+            });
+          }}
+          onRemoveAttachment={(uid) => {
+            setReplyModal((prev) => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                attachments: prev.attachments.filter((item) => item.uid !== uid),
+              };
+            });
+          }}
+          onSend={async () => {
+            if (!replyModal.body.trim() || replyModal.attachments.some((a) => !a.id)) return;
 
-              <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2 mt-3">Attachments (Max 10MB each)</label>
-                <DragDropFileUpload
-                  accept="*/*"
-                  multiple={true}
-                  maxSizeMB={10}
-                  onFilesSelected={(files) => {
-                    const newFiles = files.map((f, i) => ({
-                      uid: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 8)}`,
-                      file: f,
-                    }));
-                    setReplyModal({ ...replyModal, attachments: [...replyModal.attachments, ...newFiles] });
-                  }}
-                  label="Click to attach files or drag and drop"
-                  subLabel="Maximum file size: 10MB each"
-                />
-                <div className="mt-2 max-h-[150px] overflow-y-auto pr-1">
-                  {replyModal.attachments.map((att) => (
-                    <AttachmentUploader
-                      key={att.uid}
-                      file={att.file}
-                      onComplete={(id) => {
-                        setReplyModal((prev) => {
-                          if (!prev) return prev;
-                          return {
-                            ...prev,
-                            attachments: prev.attachments.map((item) =>
-                              item.uid === att.uid ? { ...item, id } : item,
-                            ),
-                          };
-                        });
-                      }}
-                      onError={(err) => {
-                        console.error(`Upload failed for ${att.file.name}: ${err}`);
-                      }}
-                      onRemove={() => {
-                        setReplyModal((prev) => {
-                          if (!prev) return prev;
-                          return {
-                            ...prev,
-                            attachments: prev.attachments.filter((item) => item.uid !== att.uid),
-                          };
-                        });
-                      }}
-                    />
-                  ))}
-                </div>
-              </div>
-            </div>
-            <div className="p-4 border-t border-gray-100 flex justify-end gap-3">
-              <button
-                onClick={closeReplyModal}
-                className="admin-btn admin-btn--secondary"
-              >
-                Cancel
-              </button>
-              <button
-                disabled={!replyModal.body.trim() || replyModal.attachments.some((a) => !a.id)}
-                className={`admin-btn admin-btn--primary flex items-center gap-2 ${(!replyModal.body.trim() || replyModal.attachments.some((a) => !a.id)) ? 'opacity-50 cursor-not-allowed bg-gray-400 border-gray-400' : ''}`}
-                onClick={async () => {
-                  if (!replyModal.body.trim() || replyModal.attachments.some((a) => !a.id)) return;
+            const emailPayload = {
+              id: replyModal.message.id,
+              email: replyModal.message.email,
+              body: replyModal.body,
+              attachments: [...replyModal.attachments],
+            };
 
-                  const emailPayload = {
-                    id: replyModal.message.id,
-                    email: replyModal.message.email,
-                    body: replyModal.body,
-                    attachments: [...replyModal.attachments],
-                  };
+            captureNow();
+            setSelectedMessageId(emailPayload.id);
+            setLastAnchorId(String(emailPayload.id));
+            closeReplyModal();
 
-                  captureNow();
-                  setSelectedMessageId(emailPayload.id);
-                  setLastAnchorId(String(emailPayload.id));
-                  closeReplyModal();
+            const sendId = Math.random().toString(36).substring(7);
+            setBackgroundSends((prev) => [...prev, { id: sendId, email: emailPayload.email }]);
+            const sendToastId = `email-reply-${sendId}`;
+            upsertToast(sendToastId, `Sending reply to ${emailPayload.email}...`, 'loading');
 
-                  const sendId = Math.random().toString(36).substring(7);
-                  setBackgroundSends((prev) => [...prev, { id: sendId, email: emailPayload.email }]);
-                  const sendToastId = `email-reply-${sendId}`;
-                  upsertToast(sendToastId, `Sending reply to ${emailPayload.email}...`, 'loading');
+            try {
+              let result;
+              if (emailPayload.attachments.length > 0) {
+                const fileEntries = emailPayload.attachments.map((a) => ({ id: a.id!, name: a.file.name }));
+                result = await contactApi.replyWithFiles(emailPayload.id, emailPayload.body, fileEntries, false);
+              } else {
+                result = await contactApi.replyToMessage(emailPayload.id, emailPayload.body, false);
+              }
 
-                  try {
-                    let result;
-                    if (emailPayload.attachments.length > 0) {
-                      const fileEntries = emailPayload.attachments.map((a) => ({ id: a.id!, name: a.file.name }));
-                      result = await contactApi.replyWithFiles(emailPayload.id, emailPayload.body, fileEntries, false);
-                    } else {
-                      result = await contactApi.replyToMessage(emailPayload.id, emailPayload.body, false);
-                    }
-
-                    if (result.success) {
-                      updateToast(sendToastId, { message: `Reply sent to ${emailPayload.email}`, type: 'success' });
-                      setBackgroundSends((prev) => prev.filter((s) => s.id !== sendId));
-                      pendingAnchorIdRef.current = emailPayload.id;
-                      markLocalSave();
-                      revalidateCacheByPrefix('admin:email');
-                      revalidateCacheByPrefix('admin:dashboard');
-                      await refetch(true);
-                    } else {
-                      const errDetail = result.detail || 'Failed to send';
-                      updateToast(sendToastId, { message: `Reply failed: ${errDetail}`, type: 'error' });
-                      setBackgroundSends((prev) => prev.map((s) => (s.id === sendId ? { ...s, isError: true, errorMessage: errDetail } : s)));
-                    }
-                  } catch (err: unknown) {
-                    const errorMessage = err instanceof Error ? err.message : 'Network/SMTP Error';
-                    updateToast(sendToastId, { message: `Reply failed: ${errorMessage}`, type: 'error' });
-                    setBackgroundSends((prev) => prev.map((s) => (s.id === sendId ? { ...s, isError: true, errorMessage } : s)));
-                  }
-                }}
-              >
-                <Reply size={16} /> Send Reply
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body,
+              if (result.success) {
+                updateToast(sendToastId, { message: `Reply sent to ${emailPayload.email}`, type: 'success' });
+                setBackgroundSends((prev) => prev.filter((s) => s.id !== sendId));
+                pendingAnchorIdRef.current = emailPayload.id;
+                markLocalSave();
+                revalidateCacheByPrefix('admin:email');
+                revalidateCacheByPrefix('admin:dashboard');
+                await refetch(true);
+              } else {
+                const errDetail = result.detail || 'Failed to send';
+                updateToast(sendToastId, { message: `Reply failed: ${errDetail}`, type: 'error' });
+                setBackgroundSends((prev) => prev.map((s) => (s.id === sendId ? { ...s, isError: true, errorMessage: errDetail } : s)));
+              }
+            } catch (err: unknown) {
+              const errorMessage = err instanceof Error ? err.message : 'Network/SMTP Error';
+              updateToast(sendToastId, { message: `Reply failed: ${errorMessage}`, type: 'error' });
+              setBackgroundSends((prev) => prev.map((s) => (s.id === sendId ? { ...s, isError: true, errorMessage } : s)));
+            }
+          }}
+        />
       )}
 
       {bulkReplyModal && createPortal(

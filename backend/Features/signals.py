@@ -229,10 +229,39 @@ def _bump_dashboard_summary_version_safely() -> None:
         pass
 
 
-def _flush_global_update_signal(invalidate_ai_context: bool, bump_summary: bool = False) -> None:
-    """Persist SiteSettings updated_at, refresh dashboard version if needed, and push WS update after commit."""
+_CMS_PUBLIC_CACHE_MODELS = frozenset({
+    "NewlyAcquiredBook",
+    "BookCategory",
+    "AcquisitionBatch",
+    "LibraryInteriorImage",
+    "EResourceDepartment",
+    "EResourceFile",
+    "PageContent",
+    "PageImage",
+    "ManagedLink",
+    "ManagedFile",
+})
+
+
+def _bump_cms_public_cache_safely() -> None:
+    try:
+        from Features.Helpers.cms_cache_helper import CMSCacheHelper
+        CMSCacheHelper.bump_version()
+    except Exception as exc:
+        logger.warning("Failed to bump CMS public cache version: %s", exc)
+
+
+def _flush_global_update_signal(
+    invalidate_ai_context: bool,
+    bump_summary: bool = False,
+    bump_cms_cache: bool = False,
+) -> None:
+    """Persist SiteSettings updated_at, refresh caches if needed, and push WS update after commit."""
     if bump_summary:
         _bump_dashboard_summary_version_safely()
+
+    if bump_cms_cache:
+        _bump_cms_public_cache_safely()
 
     if invalidate_ai_context:
         try:
@@ -305,7 +334,11 @@ def update_global_timestamp(sender: Any, **kwargs: Any) -> None:
         "EResourceFile",
     }
 
+    bump_cms_cache = sender.__name__ in _CMS_PUBLIC_CACHE_MODELS
+
     # Execute only after the surrounding DB transaction commits (or immediately if autocommit)
     transaction.on_commit(
-        lambda inv=invalidate_ai_context, bump=bump_summary: _flush_global_update_signal(inv, bump)
+        lambda inv=invalidate_ai_context, bump=bump_summary, bump_cms=bump_cms_cache: _flush_global_update_signal(
+            inv, bump, bump_cms
+        )
     )

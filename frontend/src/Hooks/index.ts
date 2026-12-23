@@ -18,6 +18,12 @@ export { useAutoRefresh } from './useAutoRefresh';
 export { useGlobalAutoRefresh } from './useGlobalAutoRefresh';
 export { useIntersectionObserver } from './useIntersectionObserver';
 export { useDraggableScroll } from './useDraggableScroll';
+export {
+  useDragScroll,
+  computeDragScrollNextLeft,
+  type DragScrollHandlers,
+  type UseDragScrollResult,
+} from './useDragScroll';
 export { useDraggableBubble } from './useDraggableBubble';
 export { useUndoDelete } from './useUndoDelete';
 export { useChunkedSync } from './useChunkedSync';

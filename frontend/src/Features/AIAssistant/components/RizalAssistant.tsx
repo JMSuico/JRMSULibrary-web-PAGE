@@ -1,19 +1,18 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { Mail, Calendar, Star, ChevronDown } from 'lucide-react';
+import { Mail, Calendar, Star } from 'lucide-react';
 import { contactApi } from '@/src/Endpoints/contactApi';
 import { feedbackApi } from '@/src/Endpoints/feedbackApi';
 import { aiApi } from '@/src/Endpoints/aiApi';
 import {
   settingsApi,
-  RESERVATION_ROOMS,
   normalizeRoomAvailability,
   type SiteSettings,
 } from '@/src/Endpoints/settingsApi';
 import { ensureCsrfToken } from '@/src/Libs/apiClient';
 import { useDraggableBubble } from '@/src/Hooks/useDraggableBubble';
 import { useCachedQuery } from '@/src/Hooks/useCachedQuery';
-
-type ChatFlowState = 'suggestions' | 'email-form' | 'reservation-form' | 'rate-form' | 'credential-request-form';
+import { renderMessageContent } from './rizalMarkdown';
+import { RizalInlineForms, type ChatFlowState } from './RizalInlineForms';
 
 interface ChatMessage {
   sender: 'user' | 'rizal';
@@ -26,262 +25,6 @@ const CACHE_EXPIRY_MS = 2 * 60 * 60 * 1000; // 2 hours
 interface RizalAssistantProps {
   isHidden?: boolean;
 }
-
-/**
- * Renders inline markdown tokens (links, code, bold, italic, bare URLs, emails)
- * safely and cleanly into React nodes so raw markdown never breaks bubble display.
- */
-const renderInlineContent = (content: string): React.ReactNode => {
-  if (!content) return null;
-
-  // Regex matching markdown links, inline code, bold, URLs, emails, and italics
-  const pattern = /(\[([^\]]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\))|(`([^`]+)`)|(\*\*([^*]+)\*\*)|(__([^_]+)__)|(https?:\/\/[^\s<]+[^<.,:;"')\]\s])|([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})|(\*([^*]+)\*)|(\b_([^_]+)_\b)/g;
-
-  const nodes: React.ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = pattern.exec(content)) !== null) {
-    if (match.index > lastIndex) {
-      nodes.push(content.substring(lastIndex, match.index));
-    }
-
-    const key = `inline-${match.index}`;
-
-    if (match[1]) {
-      // Markdown link: [label](url)
-      nodes.push(
-        <a
-          key={key}
-          href={match[3]}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-blue-600 underline hover:text-blue-800 break-all font-medium transition-colors"
-        >
-          {match[2]}
-        </a>
-      );
-    } else if (match[4]) {
-      // Inline code: `code`
-      nodes.push(
-        <code
-          key={key}
-          className="px-1.5 py-0.5 rounded bg-black/5 font-mono text-xs text-inherit"
-        >
-          {match[5]}
-        </code>
-      );
-    } else if (match[6] || match[8]) {
-      // Bold: **text** or __text__
-      nodes.push(
-        <strong key={key} className="font-semibold text-inherit">
-          {match[7] || match[9]}
-        </strong>
-      );
-    } else if (match[10]) {
-      // Bare URL
-      nodes.push(
-        <a
-          key={key}
-          href={match[10]}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-blue-600 underline hover:text-blue-800 break-all font-medium transition-colors"
-        >
-          {match[10]}
-        </a>
-      );
-    } else if (match[11]) {
-      // Bare email
-      nodes.push(
-        <a
-          key={key}
-          href={`mailto:${match[11]}`}
-          className="text-blue-600 underline hover:text-blue-800 break-all font-medium transition-colors"
-        >
-          {match[11]}
-        </a>
-      );
-    } else if (match[12] || match[14]) {
-      // Italic: *text* or _text_
-      nodes.push(
-        <em key={key} className="italic text-inherit">
-          {match[13] || match[15]}
-        </em>
-      );
-    }
-
-    lastIndex = pattern.lastIndex;
-  }
-
-  if (lastIndex < content.length) {
-    nodes.push(content.substring(lastIndex));
-  }
-
-  return nodes.length > 0 ? nodes : content;
-};
-
-/**
- * Parses message text into clean structured lines/blocks (headers, bullet points, numbered lists,
- * blockquotes, code fences, clean spacing) so raw markdown never breaks the bubble text.
- */
-const renderMessageContent = (
-  text: string,
-  isUser: boolean,
-  showCursor: boolean
-): React.ReactNode => {
-  if (!text) {
-    return showCursor ? (
-      <span className="inline-block w-1.5 h-3.5 ml-1 bg-[#C9A84C] animate-pulse align-middle" />
-    ) : null;
-  }
-
-  const normalized = text.replace(/\r\n/g, '\n');
-  const lines = normalized.split('\n');
-
-  const elements: React.ReactNode[] = [];
-  let inCodeBlock = false;
-  let codeBuffer: string[] = [];
-
-  for (let i = 0; i < lines.length; i++) {
-    const rawLine = lines[i];
-    const isLastLine = i === lines.length - 1;
-
-    // Code block fences (```)
-    if (rawLine.trim().startsWith('```')) {
-      if (inCodeBlock) {
-        elements.push(
-          <pre
-            key={`code-${i}`}
-            className="my-1.5 p-2 rounded-lg bg-gray-900 text-gray-100 text-xs font-mono overflow-x-auto whitespace-pre"
-          >
-            <code>{codeBuffer.join('\n')}</code>
-          </pre>
-        );
-        codeBuffer = [];
-        inCodeBlock = false;
-      } else {
-        inCodeBlock = true;
-        codeBuffer = [];
-      }
-      continue;
-    }
-
-    if (inCodeBlock) {
-      codeBuffer.push(rawLine);
-      if (isLastLine) {
-        elements.push(
-          <pre
-            key={`code-${i}`}
-            className="my-1.5 p-2 rounded-lg bg-gray-900 text-gray-100 text-xs font-mono overflow-x-auto whitespace-pre"
-          >
-            <code>{codeBuffer.join('\n')}</code>
-            {showCursor && (
-              <span className="inline-block w-1.5 h-3.5 ml-1 bg-[#C9A84C] animate-pulse align-middle" />
-            )}
-          </pre>
-        );
-      }
-      continue;
-    }
-
-    // Empty line spacer
-    if (rawLine.trim() === '') {
-      elements.push(<div key={`spacer-${i}`} className="h-1.5" />);
-      if (isLastLine && showCursor) {
-        elements.push(
-          <span key={`cursor-${i}`} className="inline-block w-1.5 h-3.5 ml-1 bg-[#C9A84C] animate-pulse align-middle" />
-        );
-      }
-      continue;
-    }
-
-    // Horizontal divider
-    if (/^(\-{3,}|\*{3,}|_{3,})$/.test(rawLine.trim())) {
-      elements.push(<hr key={`hr-${i}`} className="my-2 border-gray-200" />);
-      continue;
-    }
-
-    // Header (# Header)
-    const headingMatch = rawLine.match(/^(#{1,6})\s+(.+)$/);
-    if (headingMatch) {
-      elements.push(
-        <div key={`heading-${i}`} className="font-bold text-inherit mt-1.5 mb-0.5 first:mt-0">
-          {renderInlineContent(headingMatch[2])}
-          {isLastLine && showCursor && (
-            <span className="inline-block w-1.5 h-3.5 ml-1 bg-[#C9A84C] animate-pulse align-middle" />
-          )}
-        </div>
-      );
-      continue;
-    }
-
-    // Blockquote (> Quote)
-    const quoteMatch = rawLine.match(/^>\s*(.+)$/);
-    if (quoteMatch) {
-      elements.push(
-        <div
-          key={`quote-${i}`}
-          className="border-l-2 border-navy-mid/40 pl-2 my-1 italic text-inherit opacity-90"
-        >
-          {renderInlineContent(quoteMatch[1])}
-          {isLastLine && showCursor && (
-            <span className="inline-block w-1.5 h-3.5 ml-1 bg-[#C9A84C] animate-pulse align-middle" />
-          )}
-        </div>
-      );
-      continue;
-    }
-
-    // Bullet List Item (- Item, * Item, • Item)
-    const bulletMatch = rawLine.match(/^[-*•+]\s+(.+)$/);
-    if (bulletMatch) {
-      elements.push(
-        <div key={`bullet-${i}`} className="flex items-start gap-1.5 my-0.5 first:mt-0 last:mb-0">
-          <span className="text-navy-mid font-bold select-none shrink-0 mt-0.5 leading-none">•</span>
-          <div className="flex-1 min-w-0">
-            {renderInlineContent(bulletMatch[1])}
-            {isLastLine && showCursor && (
-              <span className="inline-block w-1.5 h-3.5 ml-1 bg-[#C9A84C] animate-pulse align-middle" />
-            )}
-          </div>
-        </div>
-      );
-      continue;
-    }
-
-    // Ordered List Item (1. Item)
-    const orderedMatch = rawLine.match(/^(\d+)[.)]\s+(.+)$/);
-    if (orderedMatch) {
-      elements.push(
-        <div key={`ordered-${i}`} className="flex items-start gap-1.5 my-0.5 first:mt-0 last:mb-0">
-          <span className="text-navy-mid font-semibold text-xs select-none shrink-0 mt-0.5">
-            {orderedMatch[1]}.
-          </span>
-          <div className="flex-1 min-w-0">
-            {renderInlineContent(orderedMatch[2])}
-            {isLastLine && showCursor && (
-              <span className="inline-block w-1.5 h-3.5 ml-1 bg-[#C9A84C] animate-pulse align-middle" />
-            )}
-          </div>
-        </div>
-      );
-      continue;
-    }
-
-    // Standard text line
-    elements.push(
-      <div key={`line-${i}`} className="leading-relaxed">
-        {renderInlineContent(rawLine)}
-        {isLastLine && showCursor && (
-          <span className="inline-block w-1.5 h-3.5 ml-1 bg-[#C9A84C] animate-pulse align-middle" />
-        )}
-      </div>
-    );
-  }
-
-  return <>{elements}</>;
-};
 
 export const RizalAssistant: React.FC<RizalAssistantProps> = ({ isHidden = false }) => {
   const [isExpanded, setIsExpanded] = useState(false);
@@ -781,272 +524,6 @@ export const RizalAssistant: React.FC<RizalAssistantProps> = ({ isHidden = false
     resetFormFields();
   };
 
-  // Input style constant
-  const inputClass = "w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500";
-
-  // Render inline form inside chat scroll area
-  const renderChatInlineForm = () => {
-    if (chatFlowState === 'email-form') {
-      return (
-        <div className="bg-white rounded-xl border border-gray-200 p-3 shadow-sm">
-          <form onSubmit={handleEmailFormSubmit} className="space-y-2">
-            <input required type="text" placeholder="Name" maxLength={200} value={formName} onChange={e => setFormName(e.target.value)} className={inputClass} />
-            <input required type="email" placeholder="Email" maxLength={254} value={formEmail} onChange={e => setFormEmail(e.target.value)} className={inputClass} />
-            <input required type="text" placeholder="Subject" maxLength={255} value={formSubject} onChange={e => setFormSubject(e.target.value)} className={inputClass} />
-            <textarea required placeholder="Message" rows={3} maxLength={1000} value={formMessage} onChange={e => setFormMessage(e.target.value)} className={`${inputClass} resize-none`} />
-
-            <div className="flex flex-col gap-2">
-              <label className="flex items-center gap-2 cursor-pointer text-sm text-gray-600 hover:text-blue-600 transition-colors">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 256 256">
-                  <path d="M213.66,82.34l-56-56A8,8,0,0,0,152,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V88A8,8,0,0,0,213.66,82.34ZM160,51.31,188.69,80H160ZM200,216H56V40h88V88a8,8,0,0,0,8,8h48V216ZM136,120v40H96a8,8,0,0,0,0,16h40v40a8,8,0,0,0,16,0V176h40a8,8,0,0,0,0-16H152V120a8,8,0,0,0-16,0Z"></path>
-                </svg>
-                <span>Attach Files (Max 10MB)</span>
-                <input
-                  type="file"
-                  multiple
-                  className="hidden"
-                  accept=".png,.jpeg,.jpg,.gif,.docx,.xls,.xlsx,.pdf,.ppt,.pptx,.pub"
-                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                    setFormError('');
-                    const files: File[] = Array.from(e.target.files || []);
-                    const allowedExts = ['png', 'jpeg', 'jpg', 'gif', 'docx', 'xls', 'xlsx', 'pdf', 'ppt', 'pptx', 'pub'];
-
-                    const errors: string[] = [];
-                    const validFiles = files.filter((f: File) => {
-                      const ext = f.name.includes('.') ? (f.name.split('.').pop() || '').toLowerCase() : '';
-                      if (!ext || !allowedExts.includes(ext)) {
-                        errors.push(`Invalid type: ${f.name}`);
-                        return false;
-                      }
-                      if (f.size > 10 * 1024 * 1024) {
-                        errors.push(`File too large (>10MB): ${f.name}`);
-                        return false;
-                      }
-                      return true;
-                    });
-
-                    // Check total size of all attached files
-                    const totalSize = [...formFiles, ...validFiles].reduce((acc, curr) => acc + curr.size, 0);
-                    if (totalSize > 10 * 1024 * 1024) {
-                      errors.push(`Total attachment size cannot exceed 10MB.`);
-                      // Don't add new files if they push us over the limit
-                      validFiles.length = 0;
-                    }
-
-                    if (errors.length > 0) {
-                      setFormError(errors.join(' | '));
-                    }
-
-                    if (validFiles.length > 0) {
-                      setFormFiles(prev => [...prev, ...validFiles]);
-                    }
-
-                    // Reset input so same file can be selected again if removed
-                    e.target.value = '';
-                  }}
-                />
-              </label>
-              {formError && (
-                <div className="text-xs text-red-500 font-medium px-1 bg-red-50 p-2 rounded border border-red-100">
-                  {formError}
-                </div>
-              )}
-              {formFiles.length > 0 && (
-                <div className="flex flex-wrap gap-2 mt-1">
-                  {formFiles.map((f, i) => (
-                    <div key={i} className="flex items-center gap-1 bg-blue-50 text-blue-700 px-2 py-1 rounded-md text-xs border border-blue-100">
-                      <span className="truncate max-w-[120px]">{f.name}</span>
-                      <button type="button" onClick={() => setFormFiles(prev => prev.filter((_, idx) => idx !== i))} className="text-blue-400 hover:text-blue-700 cursor-pointer p-0.5 rounded-full hover:bg-blue-100 transition-colors">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 256 256"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"></path></svg>
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="flex gap-2">
-              <button type="button" onClick={handleCancelForm} className="flex-1 py-2 rounded-lg border border-gray-300 text-gray-600 text-sm font-medium hover:bg-gray-50 transition-colors cursor-pointer">Cancel</button>
-              <button type="submit" disabled={isSubmitting} className="flex-1 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 transition-colors cursor-pointer disabled:opacity-50">
-                {isSubmitting ? 'Sending...' : 'Submit'}
-              </button>
-            </div>
-          </form>
-        </div>
-      );
-    }
-
-    if (chatFlowState === 'reservation-form') {
-      const allRoomsUnavailable = RESERVATION_ROOMS.every(
-        (room) => roomAvailability[room] === false
-      );
-      const isSelectedRoomValid = Boolean(formRoom && roomAvailability[formRoom] !== false);
-
-      return (
-        <div className="bg-white rounded-xl border border-gray-200 p-3 shadow-sm">
-          <form onSubmit={handleReservationFormSubmit} className="space-y-2">
-            {/* Synced native select for form state consistency */}
-            <select
-              aria-hidden="true"
-              tabIndex={-1}
-              value={formRoom}
-              onChange={(e) => {
-                const val = e.target.value;
-                if (!val || roomAvailability[val] !== false) {
-                  setFormRoom(val);
-                  setFormError('');
-                }
-              }}
-              className="sr-only"
-            >
-              <option value="" disabled>Select Room/Table</option>
-              {RESERVATION_ROOMS.map((room) => (
-                <option key={room} value={room} disabled={roomAvailability[room] === false}>
-                  {room}
-                </option>
-              ))}
-            </select>
-
-            <div className="relative">
-              <button
-                type="button"
-                aria-haspopup="listbox"
-                aria-expanded={isRoomDropdownOpen}
-                onClick={() => setIsRoomDropdownOpen((prev) => !prev)}
-                className={`${inputClass} bg-white flex items-center justify-between gap-2 text-left cursor-pointer ${
-                  formRoom ? 'text-gray-800' : 'text-gray-500'
-                }`}
-              >
-                <span className="truncate">{formRoom || 'Select Room/Table'}</span>
-                <ChevronDown
-                  size={16}
-                  className={`text-gray-400 shrink-0 transition-transform ${
-                    isRoomDropdownOpen ? 'rotate-180' : ''
-                  }`}
-                />
-              </button>
-
-              {isRoomDropdownOpen && (
-                <div
-                  role="listbox"
-                  aria-label="Room or Table Availability"
-                  className="mt-1.5 flex flex-col gap-1 p-1.5 rounded-lg border border-gray-200 bg-gray-50/80 shadow-inner"
-                >
-                  {RESERVATION_ROOMS.map((room) => {
-                    const isAvailable = roomAvailability[room] !== false;
-                    const isSelected = formRoom === room;
-                    return (
-                      <button
-                        key={room}
-                        type="button"
-                        role="option"
-                        aria-selected={isSelected}
-                        disabled={!isAvailable}
-                        aria-disabled={!isAvailable}
-                        onClick={() => {
-                          if (!isAvailable) return;
-                          setFormRoom(room);
-                          setFormError('');
-                          setIsRoomDropdownOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border text-xs font-medium text-left transition-colors ${
-                          isAvailable
-                            ? isSelected
-                              ? 'text-blue-700 bg-blue-50 border-blue-400 cursor-pointer'
-                              : 'text-gray-800 bg-white hover:bg-blue-50 border-gray-200 cursor-pointer'
-                            : 'bg-gray-100 text-gray-400 border-gray-200 opacity-55 cursor-not-allowed pointer-events-none select-none'
-                        }`}
-                      >
-                        <span className="truncate">{room}</span>
-                        {!isAvailable && (
-                          <span className="shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-gray-200/80 text-gray-400">
-                            Unavailable
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {allRoomsUnavailable && (
-              <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 font-medium">
-                All rooms and tables are currently unavailable for reservation. Please check back later.
-              </div>
-            )}
-
-            {formError && (
-              <div className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-2.5 py-2 font-medium">
-                {formError}
-              </div>
-            )}
-
-            <input required type="text" placeholder="Name" value={formName} onChange={e => setFormName(e.target.value)} className={inputClass} />
-            <input required type="email" placeholder="Email" value={formEmail} onChange={e => setFormEmail(e.target.value)} className={inputClass} />
-            <input required type="text" placeholder="Subject" value={formSubject} onChange={e => setFormSubject(e.target.value)} className={inputClass} />
-            <textarea required placeholder="Message" rows={3} value={formMessage} onChange={e => setFormMessage(e.target.value)} className={`${inputClass} resize-none`} />
-            <div className="flex gap-2">
-              <button type="button" onClick={handleCancelForm} className="flex-1 py-2 rounded-lg border border-gray-300 text-gray-600 text-sm font-medium hover:bg-gray-50 transition-colors cursor-pointer">Cancel</button>
-              <button
-                type="submit"
-                disabled={isSubmitting || allRoomsUnavailable || !isSelectedRoomValid}
-                className="flex-1 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {isSubmitting ? 'Submitting...' : 'Submit'}
-              </button>
-            </div>
-          </form>
-        </div>
-      );
-    }
-
-    if (chatFlowState === 'rate-form') {
-      return (
-        <div className="bg-white rounded-xl border border-gray-200 p-3 shadow-sm">
-          <form onSubmit={handleRateFormSubmit} className="space-y-3">
-            <div className="flex justify-center">
-              <div className="chat-rating">
-                {[5, 4, 3, 2, 1].map(star => (
-                  <React.Fragment key={`chatstar-${star}`}>
-                    <input checked={formRating === star} onChange={() => setFormRating(star)} name="chatRating" id={`chatstar${star}`} type="radio" />
-                    <label htmlFor={`chatstar${star}`} />
-                  </React.Fragment>
-                ))}
-              </div>
-            </div>
-            <textarea placeholder="Any comments? (optional)" rows={2} maxLength={1000} value={formMessage} onChange={e => setFormMessage(e.target.value)} className={`${inputClass} resize-none`} />
-            <div className="flex gap-2">
-              <button type="button" onClick={handleCancelForm} className="flex-1 py-2 rounded-lg border border-gray-300 text-gray-600 text-sm font-medium hover:bg-gray-50 transition-colors cursor-pointer">Cancel</button>
-              <button type="submit" disabled={isSubmitting} className="flex-1 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 transition-colors cursor-pointer disabled:opacity-50">
-                {isSubmitting ? 'Submitting...' : 'Submit Rating'}
-              </button>
-            </div>
-          </form>
-        </div>
-      );
-    }
-
-    if (chatFlowState === 'credential-request-form') {
-      return (
-        <div className="bg-white rounded-xl border border-gray-200 p-3 shadow-sm">
-          <form onSubmit={handleCredentialRequestSubmit} className="space-y-2">
-            <input required type="text" placeholder="Your Name" value={formName} onChange={e => setFormName(e.target.value)} className={inputClass} />
-            <input required type="email" placeholder="Your Email" value={formEmail} onChange={e => setFormEmail(e.target.value)} className={inputClass} />
-            <div className="flex gap-2">
-              <button type="button" onClick={handleCancelForm} className="flex-1 py-2 rounded-lg border border-gray-300 text-gray-600 text-sm font-medium hover:bg-gray-50 transition-colors cursor-pointer">Cancel</button>
-              <button type="submit" disabled={isSubmitting} className="flex-1 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 transition-colors cursor-pointer disabled:opacity-50">
-                {isSubmitting ? 'Sending...' : 'Request Credentials'}
-              </button>
-            </div>
-          </form>
-        </div>
-      );
-    }
-
-    return null;
-  };
-
   return (
     // Stay mounted in DOM at all times so the drag hook pre-calculates position.
     // Use opacity to hide/show instead of unmounting, to prevent position jumps.
@@ -1171,7 +648,34 @@ export const RizalAssistant: React.FC<RizalAssistantProps> = ({ isHidden = false
                 )}
 
                 {/* Inline form (rendered in chat scroll area) */}
-                {renderChatInlineForm()}
+                <RizalInlineForms
+                  chatFlowState={chatFlowState}
+                  formName={formName}
+                  onFormNameChange={setFormName}
+                  formEmail={formEmail}
+                  onFormEmailChange={setFormEmail}
+                  formSubject={formSubject}
+                  onFormSubjectChange={setFormSubject}
+                  formMessage={formMessage}
+                  onFormMessageChange={setFormMessage}
+                  formRoom={formRoom}
+                  onFormRoomChange={setFormRoom}
+                  formRating={formRating}
+                  onFormRatingChange={setFormRating}
+                  formFiles={formFiles}
+                  onFormFilesChange={setFormFiles}
+                  formError={formError}
+                  onFormErrorChange={setFormError}
+                  isSubmitting={isSubmitting}
+                  roomAvailability={roomAvailability}
+                  isRoomDropdownOpen={isRoomDropdownOpen}
+                  onRoomDropdownOpenChange={setIsRoomDropdownOpen}
+                  onEmailSubmit={handleEmailFormSubmit}
+                  onReservationSubmit={handleReservationFormSubmit}
+                  onRateSubmit={handleRateFormSubmit}
+                  onCredentialRequestSubmit={handleCredentialRequestSubmit}
+                  onCancel={handleCancelForm}
+                />
               </div>
             </div>
 

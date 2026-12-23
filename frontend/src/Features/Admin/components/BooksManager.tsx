@@ -1,5 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { getImageUrl, getThumbnailUrl } from '@/src/Libs/apiClient';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { BookOpen, Plus, Tag, RefreshCw, LayoutGrid, List, Pencil, Trash2, X, ListOrdered, MoreVertical } from 'lucide-react';
 import { MetricCard } from '@/src/Features/Admin/components/MetricCard';
@@ -9,13 +8,15 @@ import { CreateBatchModal } from '@/src/Features/Admin/components/CreateBatchMod
 import { EditBatchModal } from '@/src/Features/Admin/components/EditBatchModal';
 import { UndoDeleteToast } from '@/src/Components/Shared/UndoDeleteToast';
 import { BookFormModal } from '@/src/Features/Admin/components/BookFormModal';
+import { BookCoverPreview } from '@/src/Features/Admin/components/books/BookCoverPreview';
+import { BookUploadQueueBanner } from '@/src/Features/Admin/components/books/BookUploadQueueBanner';
 import { ScrollableSelect, type ScrollableSelectOption } from '@/src/Components/Shared/ScrollableSelect';
 import { useToast } from '@/src/Hooks/useToast';
 import { useCachedQuery, revalidateCacheByPrefix } from '@/src/Hooks/useCachedQuery';
 import { useDebounce } from '@/src/Hooks/useDebounce';
 import { useUndoDelete } from '@/src/Hooks/useUndoDelete';
 import { Pagination } from '@/src/Components/Shared/Pagination';
-import { usePersistentState, useScrollRestoration, usePagination, useModalSafeCmsSync } from '@/src/Hooks';
+import { usePersistentState, useScrollRestoration, usePagination, useModalSafeCmsSync, useDragScroll } from '@/src/Hooks';
 import { PAGE_SIZE_OPTIONS, findPageForItemIndex } from '@/src/Hooks/usePagination';
 import { bulkApi } from '@/src/Endpoints/bulkApi';
 import { dedupById } from '@/src/Libs/chunkUtils';
@@ -31,78 +32,6 @@ const isViewMode = (value: unknown): value is ViewMode =>
 
 const isString = (value: unknown): value is string =>
   typeof value === 'string';
-
-interface BookCoverPreviewProps {
-  coverImage: string | null | undefined;
-  title: string;
-}
-
-/**
- * Renders a book cover thumbnail with fallback to the full image and a BookOpen placeholder.
- * Resets error/fallback state whenever `coverImage` changes so updated covers never stay hidden.
- */
-function BookCoverPreview({ coverImage, title }: BookCoverPreviewProps) {
-  const [useFullFallback, setUseFullFallback] = useState(false);
-  const [hasPermanentError, setHasPermanentError] = useState(false);
-
-  useEffect(() => {
-    setUseFullFallback(false);
-    setHasPermanentError(false);
-  }, [coverImage]);
-
-  const thumbnailUrl = getThumbnailUrl(coverImage);
-  const fullUrl = getImageUrl(coverImage);
-  const activeSrc = useFullFallback ? fullUrl : (thumbnailUrl || fullUrl);
-
-  return (
-    <div
-      style={{
-        height: 140,
-        background: 'var(--color-gray-100)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        borderTopLeftRadius: 12,
-        borderTopRightRadius: 12,
-        position: 'relative',
-      }}
-    >
-      <BookOpen size={40} color="var(--color-gray-400)" />
-      {activeSrc && !hasPermanentError && (
-        <img
-          key={activeSrc}
-          src={activeSrc}
-          alt={title}
-          loading="lazy"
-          decoding="async"
-          style={{
-            position: 'absolute',
-            inset: 0,
-            width: '100%',
-            height: '100%',
-            objectFit: 'contain',
-            borderTopLeftRadius: 12,
-            borderTopRightRadius: 12,
-          }}
-          onLoad={(e) => {
-            e.currentTarget.style.display = '';
-            delete e.currentTarget.dataset.fallbackApplied;
-          }}
-          onError={(e) => {
-            const img = e.currentTarget;
-            if (!useFullFallback && fullUrl && fullUrl !== activeSrc) {
-              img.dataset.fallbackApplied = '1';
-              setUseFullFallback(true);
-              return;
-            }
-            img.style.display = 'none';
-            setHasPermanentError(true);
-          }}
-        />
-      )}
-    </div>
-  );
-}
 
 export function BooksManager() {
   const [selectedBatchId, setSelectedBatchId] = usePersistentState<number | null>(
@@ -204,7 +133,7 @@ export function BooksManager() {
   currentBatchRef.current = currentBatch;
 
   // Mouse Drag to Scroll for Recent Batches
-  const recentBatchesRef = useRef<HTMLDivElement>(null);
+  const { containerRef: recentBatchesRef, handlers: batchDragHandlers } = useDragScroll<HTMLDivElement>(1.5);
   const {
     captureNow,
     restoreNow,
@@ -261,32 +190,6 @@ export function BooksManager() {
       effectiveBatchId !== null ? refetchCurrentBatch() : Promise.resolve(),
     ]),
   });
-  const [isDraggingBatches, setIsDraggingBatches] = useState(false);
-  const [startXBatches, setStartXBatches] = useState(0);
-  const [scrollLeftBatches, setScrollLeftBatches] = useState(0);
-
-  const onMouseDownBatches = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!recentBatchesRef.current) return;
-    setIsDraggingBatches(true);
-    setStartXBatches(e.pageX - recentBatchesRef.current.offsetLeft);
-    setScrollLeftBatches(recentBatchesRef.current.scrollLeft);
-    recentBatchesRef.current.style.cursor = 'grabbing';
-  };
-  const onMouseLeaveBatches = () => {
-    setIsDraggingBatches(false);
-    if (recentBatchesRef.current) recentBatchesRef.current.style.cursor = 'grab';
-  };
-  const onMouseUpBatches = () => {
-    setIsDraggingBatches(false);
-    if (recentBatchesRef.current) recentBatchesRef.current.style.cursor = 'grab';
-  };
-  const onMouseMoveBatches = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!isDraggingBatches || !recentBatchesRef.current) return;
-    e.preventDefault();
-    const x = e.pageX - recentBatchesRef.current.offsetLeft;
-    const walk = (x - startXBatches) * 1.5;
-    recentBatchesRef.current.scrollLeft = scrollLeftBatches - walk;
-  };
 
   const refreshAll = async () => {
     revalidateCacheByPrefix('admin:batch');
@@ -949,10 +852,7 @@ export function BooksManager() {
         </div>
         <div
           ref={recentBatchesRef}
-          onMouseDown={onMouseDownBatches}
-          onMouseLeave={onMouseLeaveBatches}
-          onMouseUp={onMouseUpBatches}
-          onMouseMove={onMouseMoveBatches}
+          {...batchDragHandlers}
           style={{
             display: 'flex',
             overflowX: 'auto',
@@ -989,19 +889,7 @@ export function BooksManager() {
       {/* Current Selected Batch Books Section */}
       {currentBatch && (
         <div className="admin-table-wrapper" style={{ marginTop: 32 }}>
-          {activeBookUploadJobs.length > 0 && (
-            <div className="mx-4 mt-4 px-4 py-2.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 flex items-center justify-between gap-3 text-sm">
-              <div className="flex items-center gap-2.5">
-                <span className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin shrink-0" />
-                <span className="font-medium">
-                  Uploading {activeBookUploadJobs.length} queued book{activeBookUploadJobs.length > 1 ? 's' : ''} in background — safe to continue adding/editing or refresh.
-                </span>
-              </div>
-              <span className="text-xs font-semibold text-blue-700 shrink-0">
-                {activeBookUploadJobs.filter((j) => j.status === 'uploading').length} active
-              </span>
-            </div>
-          )}
+          <BookUploadQueueBanner activeJobs={activeBookUploadJobs} />
           <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--color-surface-container-highest)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <div>
               <h3 style={{ margin: 0, fontSize: '1.125rem' }}>Books in: {currentBatch.name}</h3>
