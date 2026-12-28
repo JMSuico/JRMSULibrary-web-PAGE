@@ -77,7 +77,7 @@ ProjectLocation.txt
 !DeploymentCloudServer.md
 !PHYSICAL SERVER AND CLOUD SERVER SECURITY.md
 !CLOUDFLARE_TUNNEL_MIGRATION.md
-!CLOUDFLARE_SUBDOMAIN_PRODUCTION_DEPLOYMENT.md 
+!CLOUDFLARE_SUBDOMAIN_PRODUCTION_DEPLOYMENT.md
 backups/
 backups/*.sql
 backups/*.dump
@@ -96,3 +96,5 @@ MachineRole.txt
 CommandStart/MachineRole.txt
 DockerLocation.txt
 CommandStart/DockerLocation.txt
+AutomaticUpPath.txt
+CommandStart/AutomaticUpPath.txt

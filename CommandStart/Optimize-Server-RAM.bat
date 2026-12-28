@@ -91,12 +91,21 @@ if %errorlevel% equ 0 (
 )
 echo.
 
-:: 6. Restart Production Containers with Optimized Settings (1 Replica + 1 Ollama Parallel)
-set "APP_DIR=%~dp0..\JRMSULibrary-web-PAGE"
-if exist "!APP_DIR!\docker-compose.prod.yml" (
+:: 6. Restart Production Containers with Optimized Settings
+set "APP_DIR="
+if exist "%~dp0..\docker-compose.prod.yml" (
+    pushd "%~dp0.."
+    set "APP_DIR=!CD!"
+    popd
+) else if exist "%~dp0..\JRMSULibrary-web-PAGE\docker-compose.prod.yml" (
+    pushd "%~dp0..\JRMSULibrary-web-PAGE"
+    set "APP_DIR=!CD!"
+    popd
+)
+if defined APP_DIR (
     echo [RESTARTING] Launching optimized Docker services...
-    echo      - Backend Replicas : 1 (saved ~800 MB RAM)
-    echo      - Ollama Parallel  : 1 (saved ~600 MB RAM)
+    echo      - Backend Pool     : backend-1 + backend-2 + asgi
+    echo      - Ollama Parallel  : configured via docker-compose.prod.yml
     echo.
     pushd "!APP_DIR!"
     docker compose -f docker-compose.prod.yml up -d --remove-orphans
@@ -104,8 +113,8 @@ if exist "!APP_DIR!\docker-compose.prod.yml" (
     echo [OK] Docker services updated and running.
     >> "%LOGFILE%" echo [OK] docker-compose.prod.yml updated and restarted.
 ) else (
-    echo [INFO] Compose file not found in: !APP_DIR!
-    >> "%LOGFILE%" echo [INFO] compose file not found at !APP_DIR!
+    echo [INFO] Compose file not found in: %~dp0.. or %~dp0..\JRMSULibrary-web-PAGE
+    >> "%LOGFILE%" echo [INFO] docker-compose.prod.yml not found
 )
 
 :: 7. Final Diagnostic Check

@@ -26,7 +26,10 @@ if ($confirm -ne "yes") {
     exit 0
 }
 
+$repoRoot = if ((Test-Path ".\docker-compose.prod.yml") -or (Test-Path ".\docker-compose.yml")) { (Get-Location).Path } else { Split-Path -Parent $PSScriptRoot }
+$composeFile = if (Test-Path (Join-Path $repoRoot "docker-compose.prod.yml")) { Join-Path $repoRoot "docker-compose.prod.yml" } else { Join-Path $repoRoot "docker-compose.yml" }
+
 Write-Host "`n[1/1] Restoring PostgreSQL Database..." -ForegroundColor Yellow
-Get-Content $BackupSqlFile | docker-compose exec -T db psql -U jrmsu_admin -d jrmsu_library
+Get-Content $BackupSqlFile | docker compose -f $composeFile exec -T db psql -U jrmsu_admin -d jrmsu_library
 
 Write-Host "`nDatabase restore complete!" -ForegroundColor Green

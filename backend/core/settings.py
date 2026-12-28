@@ -544,6 +544,7 @@ CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = 'Asia/Manila'
 CELERY_TASK_ACKS_LATE = True
 CELERY_TASK_REJECT_ON_WORKER_LOST = True
+CELERY_IMPORTS = ("Features.Services.Implementations.tasks",)
 
 try:
     from celery.schedules import crontab as _celery_crontab

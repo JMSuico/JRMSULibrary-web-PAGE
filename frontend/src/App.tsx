@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Outlet, useLocation } from 'react-router';
 import { TopNavBar } from '@/src/Components/LayoutBars/TopNavBar';
+import { AfterHoursNoticeBanner } from '@/src/Components/Shared/AfterHoursNoticeBanner';
 import { FacebookBubble } from '@/src/Components/Shared/FacebookBubble';
 import { RizalAssistant } from '@/src/Features/AIAssistant/components/RizalAssistant';
 import { FeedbackStickyCard } from '@/src/Features/Feedback/components/FeedbackStickyCard';
@@ -169,6 +170,7 @@ function PublicLayout() {
         <InitialLoader onComplete={handleLoaderComplete} />
       )}
       <TopNavBar />
+      <AfterHoursNoticeBanner isHidden={!isLoaderDone || isModalVisible} />
       <PrivacyConsentModal
         isLoaderDone={isLoaderDone}
         onVisibilityChange={setIsModalVisible}

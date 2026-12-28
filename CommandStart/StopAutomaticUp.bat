@@ -97,6 +97,10 @@ if not defined PROJECT_DIR (
 echo [STOPPING] Gracefully shutting down JRMSU Library containers...
 cd /d "!PROJECT_DIR!"
 
+if exist "!PROJECT_DIR!\docker-compose.prod.yml" (
+    docker compose -f docker-compose.prod.yml stop >nul 2>&1
+    if !errorlevel! neq 0 docker-compose -f docker-compose.prod.yml stop >nul 2>&1
+)
 docker compose stop
 if !errorlevel! neq 0 (
     docker-compose stop
