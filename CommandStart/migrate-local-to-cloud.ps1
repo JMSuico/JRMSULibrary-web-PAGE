@@ -38,6 +38,10 @@ if ($confirm -ne "yes") {
     exit 0
 }
 
+$repoRoot = if ((Test-Path ".\docker-compose.prod.yml") -or (Test-Path ".\docker-compose.yml")) { (Get-Location).Path } else { Split-Path -Parent $PSScriptRoot }
+$composeFile = if (Test-Path (Join-Path $repoRoot "docker-compose.prod.yml")) { Join-Path $repoRoot "docker-compose.prod.yml" } else { Join-Path $repoRoot "docker-compose.yml" }
+$backendService = if ($composeFile.EndsWith("docker-compose.prod.yml")) { "backend-1" } else { "backend" }
+
 # 3. Create timestamped dump
 $backupDir = ".\backups"
 if (-not (Test-Path $backupDir)) {
@@ -49,7 +53,7 @@ $tempDump = "$backupDir\cloud_sync_dump_$timestamp.sql"
 
 Write-Host "`n[1/3] Dumping local PostgreSQL database from Docker..." -ForegroundColor Yellow
 try {
-    docker-compose exec -T db pg_dump -U jrmsu_admin --clean --if-exists --no-owner --no-acl jrmsu_library > $tempDump
+    docker compose -f $composeFile exec -T db pg_dump -U jrmsu_admin --clean --if-exists --no-owner --no-acl jrmsu_library > $tempDump
     $fileSize = (Get-Item $tempDump).Length / 1MB
     Write-Host "      Dump created successfully! ($($fileSize.ToString('F2')) MB)" -ForegroundColor Green
 } catch {
@@ -73,7 +77,7 @@ try {
 # 5. Run Parity Verification
 Write-Host "`n[3/3] Running Data Parity Verification..." -ForegroundColor Yellow
 try {
-    docker-compose exec -T backend python manage.py verify_cloud_sync --cloud-host=$CloudHost --cloud-user=$CloudUser --cloud-password=$CloudPassword
+    docker compose -f $composeFile exec -T $backendService python manage.py verify_cloud_sync --cloud-host=$CloudHost --cloud-user=$CloudUser --cloud-password=$CloudPassword
 } catch {
     Write-Host "Could not run verify_cloud_sync inside backend container." -ForegroundColor Gray
 }

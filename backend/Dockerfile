@@ -1,5 +1,6 @@
 FROM python:3.11-slim
 WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1
 
 # System dependencies for psycopg2 and other packages
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -28,7 +29,7 @@ EXPOSE 8000
 RUN addgroup --system appgroup && adduser --system --group appuser
 
 # Change ownership of the app directory so appuser can write to media/ and logs
-RUN chown -R appuser:appgroup /app
+RUN mkdir -p /app/media /app/staticfiles && chown -R appuser:appgroup /app
 
 # Switch to the powerless user
 USER appuser

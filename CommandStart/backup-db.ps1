@@ -9,6 +9,9 @@
 #   2. Media files archive (uploaded book covers, PDFs, facility images)
 # ==============================================================================
 
+$repoRoot = if ((Test-Path ".\docker-compose.prod.yml") -or (Test-Path ".\docker-compose.yml")) { (Get-Location).Path } else { Split-Path -Parent $PSScriptRoot }
+$composeFile = if (Test-Path (Join-Path $repoRoot "docker-compose.prod.yml")) { Join-Path $repoRoot "docker-compose.prod.yml" } else { Join-Path $repoRoot "docker-compose.yml" }
+
 $backupDir = ".\backups"
 if (-not (Test-Path $backupDir)) {
     New-Item -ItemType Directory -Path $backupDir | Out-Null
@@ -24,7 +27,7 @@ Write-Host "============================================================" -Foreg
 
 # 1. PostgreSQL Database Dump
 Write-Host "`n[1/2] Exporting PostgreSQL Database..." -ForegroundColor Yellow
-docker-compose exec -T db pg_dump -U jrmsu_admin jrmsu_library > $dbBackupFile
+docker compose -f $composeFile exec -T db pg_dump -U jrmsu_admin jrmsu_library > $dbBackupFile
 
 if (Test-Path $dbBackupFile) {
     $dbSize = (Get-Item $dbBackupFile).Length / 1MB
@@ -35,7 +38,7 @@ if (Test-Path $dbBackupFile) {
 
 # 2. Archive Django Media Files (Uploads, PDFs, Images)
 Write-Host "`n[2/2] Archiving Media Files (PDFs, Book Covers, Images)..." -ForegroundColor Yellow
-$mediaSource = ".\backend\media"
+$mediaSource = Join-Path $repoRoot "backend\media"
 if (Test-Path $mediaSource) {
     Compress-Archive -Path "$mediaSource\*" -DestinationPath $mediaBackupFile -Force
     $mediaSize = (Get-Item $mediaBackupFile).Length / 1MB

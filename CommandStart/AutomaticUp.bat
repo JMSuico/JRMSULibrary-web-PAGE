@@ -315,6 +315,10 @@ set "WATCHDOG_DIR=%APPDATA%\JRMSULibrary"
 if not exist "!WATCHDOG_DIR!" mkdir "!WATCHDOG_DIR!"
 set "WATCHDOG_BAT=!WATCHDOG_DIR!\Watchdog.bat"
 set "WATCHDOG_VBS=!WATCHDOG_DIR!\Watchdog.vbs"
+set "WATCHDOG_SERVICES=db redis backend celery-worker frontend-webpage frontend-admin"
+if exist "!PROJECT_DIR!\docker-compose.prod.yml" (
+    set "WATCHDOG_SERVICES=db db-standby redis backend-1 backend-2 asgi celery-worker celery-beat frontend-webpage frontend-admin"
+)
 
 > "!WATCHDOG_BAT!" echo @echo off
 >> "!WATCHDOG_BAT!" echo setlocal enabledelayedexpansion
@@ -331,7 +335,7 @@ set "WATCHDOG_VBS=!WATCHDOG_DIR!\Watchdog.vbs"
 >> "!WATCHDOG_BAT!" echo.
 >> "!WATCHDOG_BAT!" echo :: 2. Verify Docker Container & Health Status (all core services)
 >> "!WATCHDOG_BAT!" echo set "DOCKER_OK=1"
->> "!WATCHDOG_BAT!" echo for %%%%S in ^(db redis backend celery-worker frontend-webpage frontend-admin^) do ^(
+>> "!WATCHDOG_BAT!" echo for %%%%S in ^(!WATCHDOG_SERVICES!^) do ^(
 >> "!WATCHDOG_BAT!" echo     docker ps --filter "name=%%%%S" --filter "status=running" 2^>nul ^| findstr /i "%%%%S" ^>nul 2^>^&1
 >> "!WATCHDOG_BAT!" echo     if ^^!errorlevel^^! neq 0 set "DOCKER_OK=0"
 >> "!WATCHDOG_BAT!" echo ^)
@@ -663,24 +667,33 @@ echo.
 echo [LAUNCHING] Starting and converging JRMSU Library System containers...
 cd /d "!PROJECT_DIR!"
 
-docker compose up -d
+set "COMPOSE_ARGS="
+set "BACKEND_SERVICES=backend"
+if exist "!PROJECT_DIR!\docker-compose.prod.yml" (
+    set "COMPOSE_ARGS=-f docker-compose.prod.yml"
+    set "BACKEND_SERVICES=backend-1 backend-2 asgi"
+)
+
+docker compose !COMPOSE_ARGS! up -d --remove-orphans
 if !errorlevel! neq 0 (
     echo [RETRY] Trying with docker-compose standalone...
-    docker-compose up -d
+    docker-compose !COMPOSE_ARGS! up -d --remove-orphans
 )
 
 :: Only restart backend if explicitly unhealthy/stopped (never kill active uploads on background watchdog runs)
-docker ps --filter "name=backend" --filter "status=running" | findstr /i "backend" >nul 2>&1
-if !errorlevel! neq 0 (
-    echo [HEALING] Backend container was not running. Starting backend...
-    docker compose up -d backend >nul 2>&1
-) else (
-    docker ps --filter "name=backend" --filter "health=unhealthy" | findstr /i "backend" >nul 2>&1
-    if !errorlevel! equ 0 (
-        echo [HEALING] Unhealthy backend detected. Restarting backend...
-        docker compose restart backend >nul 2>&1
-    ) else if "!BACKGROUND_MODE!"=="0" (
-        echo [OK] Backend service online and healthy.
+for %%B in (!BACKEND_SERVICES!) do (
+    docker ps --filter "name=%%B" --filter "status=running" | findstr /i "%%B" >nul 2>&1
+    if !errorlevel! neq 0 (
+        echo [HEALING] %%B container was not running. Starting %%B...
+        docker compose !COMPOSE_ARGS! up -d %%B >nul 2>&1
+    ) else (
+        docker ps --filter "name=%%B" --filter "health=unhealthy" | findstr /i "%%B" >nul 2>&1
+        if !errorlevel! equ 0 (
+            echo [HEALING] Unhealthy %%B detected. Restarting %%B...
+            docker compose !COMPOSE_ARGS! restart %%B >nul 2>&1
+        ) else if "!BACKGROUND_MODE!"=="0" (
+            echo [OK] %%B service online and healthy.
+        )
     )
 )
 
