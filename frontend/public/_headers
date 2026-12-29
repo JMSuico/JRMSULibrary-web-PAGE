@@ -1,18 +1,16 @@
 # Cloudflare Pages headers for JRMSU Katipunan Campus Library standby deployment.
 # Copied to dist/_headers by Vite; ignored by Docker/Nginx.
 
-# Prevent search engines from indexing the *.pages.dev preview hostname directly.
-# The Cloudflare Failover Worker strips X-Robots-Tag when serving page.jrmsukc-library.online.
-https://*.pages.dev/*
-  X-Robots-Tag: noindex, nofollow
-
 # Ensure PDF.js ES module workers are served with the standard JavaScript MIME type.
 /*.mjs
   Content-Type: text/javascript; charset=utf-8
   Cache-Control: public, max-age=31536000, immutable
 
-# Baseline security headers for all standby routes and assets.
+# Prevent search engines from indexing the *.pages.dev standby deployment directly,
+# and apply baseline security headers.
+# The Cloudflare Failover Worker strips X-Robots-Tag when serving page.jrmsukc-library.online.
 /*
+  X-Robots-Tag: noindex, nofollow
   X-Frame-Options: SAMEORIGIN
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
