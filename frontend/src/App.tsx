@@ -17,6 +17,7 @@ import { PrivacyConsentModal } from '@/src/Components/Shared/PrivacyConsentModal
 import { PageTransition } from '@/src/Components/Shared/PageTransition';
 import { useGlobalAutoRefresh } from '@/src/Hooks/useGlobalAutoRefresh';
 import { useCachedQuery } from '@/src/Hooks/useCachedQuery';
+import { useServerStandby } from '@/src/Hooks/useServerStandby';
 import { ChunkErrorBoundary } from '@/src/Components/Shared/ChunkErrorBoundary';
 import { useDevToolsProtection } from '@/src/Hooks/useDevToolsProtection';
 import {
@@ -86,6 +87,7 @@ const RouteSeoSync: React.FC = () => {
 
 function PublicLayout() {
   const location = useLocation();
+  const { isStandby } = useServerStandby({ probeOnMount: true });
   const [isLoaderDone, setIsLoaderDone] = useState<boolean>(
     () => hasSeenSplashInSession() || isSearchEngineCrawler()
   );
@@ -122,8 +124,9 @@ function PublicLayout() {
 
   // Track visitor on every public page navigation
   useEffect(() => {
+    if (isStandby || isSearchEngineCrawler()) return;
     publicApi.trackVisit(location.pathname);
-  }, [location.pathname]);
+  }, [location.pathname, isStandby]);
 
   // Apply cached background immediately before settings hydrate
   useEffect(() => {

@@ -1,3 +1,5 @@
+import { markServerOnline, markServerStandby } from './serverStandby';
+
 // Use relative API base url so Vite proxy (in dev) and Nginx (in prod) handles routing.
 // This ensures SameSite cookies work correctly across identical origins.
 const getApiBase = () => {
@@ -271,8 +273,12 @@ export const apiClient = async (endpoint: string, options: ApiRequestInit = {}) 
     }
 
     let errorMsg = 'An error occurred';
+    let parsedErrorData: Record<string, unknown> | null = null;
     try {
       const errorData = await response.json();
+      if (typeof errorData === 'object' && errorData !== null) {
+        parsedErrorData = errorData as Record<string, unknown>;
+      }
       if (errorData.detail) errorMsg = errorData.detail;
       else if (errorData.error) errorMsg = errorData.error;
       else if (errorData.message) errorMsg = errorData.message;
@@ -290,6 +296,21 @@ export const apiClient = async (endpoint: string, options: ApiRequestInit = {}) 
     } catch {
       errorMsg = response.statusText || `HTTP Error ${response.status}`;
     }
+
+    if (trustedOrigin) {
+      const hasStandbyHeader = response.headers?.get?.('X-Library-Standby') === '1';
+      const hasOfflineFlag = parsedErrorData?.offline_mode === true;
+      const isStandbyGatewayError =
+        response.status === 530 ||
+        ((response.status === 502 || response.status === 503 || response.status === 504) &&
+          parsedErrorData === null);
+      if (hasStandbyHeader || hasOfflineFlag || isStandbyGatewayError) {
+        markServerStandby(
+          'worker_standby',
+          typeof parsedErrorData?.message === 'string' ? parsedErrorData.message : undefined
+        );
+      }
+    }
     const err = new Error(errorMsg) as Error & { status?: number; retryAfter?: number };
     err.status = response.status;
     const retryAfterHeader = response.headers?.get?.('Retry-After');
@@ -306,6 +327,14 @@ export const apiClient = async (endpoint: string, options: ApiRequestInit = {}) 
   let result = null;
   if (response.status !== 204) {
     result = await response.json();
+  }
+
+  if (trustedOrigin) {
+    if (response.headers?.get?.('X-Library-Standby') === '1') {
+      markServerStandby('worker_standby');
+    } else if (response.headers?.get?.('Content-Type')?.toLowerCase().includes('application/json')) {
+      markServerOnline();
+    }
   }
 
   // If this was a mutation (POST, PUT, PATCH, DELETE), instantly tell all components to refresh!
