@@ -37,15 +37,18 @@ class EResourceDepartmentSerializer(serializers.ModelSerializer):
         return EResourceDepartmentSerializer(children, many=True, context=self.context).data
 
     def get_files(self, obj):
-        # Admin (authenticated) sees all files; public sees only active ones
+        # Admin (authenticated) or Recycle Bin snapshots see all files; public sees only active ones
         request = self.context.get('request')
-        is_auth = bool(request and getattr(request, 'user', None) and request.user.is_authenticated)
+        include_all = bool(
+            self.context.get('include_inactive_files')
+            or (request and getattr(request, 'user', None) and request.user.is_authenticated)
+        )
         cache = getattr(obj, '_prefetched_objects_cache', None)
         if cache is not None and 'files' in cache:
-            files = cache['files'] if is_auth else [f for f in cache['files'] if f.is_active]
+            files = cache['files'] if include_all else [f for f in cache['files'] if f.is_active]
         else:
             qs = obj.files.defer('extracted_text', 'summary', 'table_of_contents', 'keywords')
-            files = (qs.all() if is_auth else qs.filter(is_active=True)).order_by('name')
+            files = (qs.all() if include_all else qs.filter(is_active=True)).order_by('name')
         return EResourceFileSerializer(files, many=True, context=self.context).data
 
 

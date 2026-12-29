@@ -1,4 +1,5 @@
 # [Layer: Services/Implementations] — recycle_bin_service.py
+import logging
 from typing import List, Optional, Any
 from Features.Services.Interfaces import IRecycleBinService
 from Features.Repositories.Interfaces import (
@@ -6,6 +7,8 @@ from Features.Repositories.Interfaces import (
     INewlyAcquiredBookRepository, 
     ILibraryInteriorImageRepository
 )
+
+logger = logging.getLogger(__name__)
 
 class RecycleBinService(IRecycleBinService):
     def __init__(self, 
@@ -35,21 +38,16 @@ class RecycleBinService(IRecycleBinService):
 
     @staticmethod
     def _clean_snapshot_media(data: dict) -> dict:
-        cleaned = dict(data)
-        cleaned.pop('id', None)
-        for key, value in list(cleaned.items()):
-            if isinstance(value, str) and '/media/' in value:
-                rel = value.split('/media/')[-1]
-                cleaned[key] = rel.split('?', 1)[0].split('#', 1)[0]
-        return cleaned
+        from Features.Helpers.media_cleanup_helper import clean_snapshot_media_dict
+        return clean_snapshot_media_dict(data)
 
     def restore_item(self, id: int) -> bool:
         from django.db import transaction
-        from Features.Data.Models import RecycleBin
 
         try:
             with transaction.atomic():
-                item = RecycleBin.objects.select_for_update().filter(id=id).first()
+                get_for_update = getattr(self._repo, 'get_by_id_for_update', None)
+                item = get_for_update(id) if callable(get_for_update) else None
                 if not item:
                     item = self._repo.get_by_id(id)
                 if not item:
@@ -57,14 +55,21 @@ class RecycleBinService(IRecycleBinService):
 
                 if item.source_module == 'BOOKS' and self._book_repo:
                     data = self._clean_snapshot_media(item.data_snapshot)
-                    if 'batch' in data:
-                        data['batch_id'] = data.pop('batch')
-                    elif 'batch_id' in data:
-                        data['batch_id'] = data.pop('batch_id')
-                    self._book_repo.create(data)
+                    data.pop('date_encoded', None)
+                    raw_batch_id = data.pop('batch', None) if 'batch' in data else data.pop('batch_id', None)
+                    batch_exists = getattr(self._repo, 'batch_exists', None)
+                    if raw_batch_id is not None and (not callable(batch_exists) or batch_exists(raw_batch_id)):
+                        data['batch_id'] = raw_batch_id
+                    else:
+                        data['batch_id'] = None
+                    try:
+                        self._book_repo.create(data, allow_existing_cover_path=True)
+                    except TypeError:
+                        self._book_repo.create(data)
 
                 elif item.source_module == 'GALLERY' and self._gallery_repo:
                     gallery_data = self._clean_snapshot_media(item.data_snapshot)
+                    gallery_data.pop('created_at', None)
                     self._gallery_repo.create(gallery_data)
 
                 elif item.source_module == 'REPORT' and self._report_repo:
@@ -78,8 +83,8 @@ class RecycleBinService(IRecycleBinService):
 
                 self._repo.delete_permanently(id)
                 return True
-        except Exception as e:
-            print(f"Restore failed: {e}")
+        except Exception:
+            logger.exception("Restore failed for RecycleBin item #%s.", id)
             return False
 
     def delete_permanently(self, id: int) -> bool:

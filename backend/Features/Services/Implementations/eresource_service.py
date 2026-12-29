@@ -33,7 +33,7 @@ class EResourceDepartmentService(IEResourceDepartmentService):
     def delete(self, id: int, user_id: int = None) -> bool:
         item = self._repo.get_by_id(id)
         if item:
-            snapshot = EResourceDepartmentSerializer(item).data
+            snapshot = EResourceDepartmentSerializer(item, context={'include_inactive_files': True}).data
             num_files = len(snapshot.get('files', []))
             folder_name = item.name or f"Department {id}"
             if num_files > 0:
