@@ -4,7 +4,10 @@ from django.db import transaction
 from django.db.models import Q, Count
 from django.db.models.functions import TruncMonth
 from Features.Data.Models import NewlyAcquiredBook, AcquisitionBatch
-from Features.Helpers.media_cleanup_helper import delete_stale_media_and_thumbnail
+from Features.Helpers.media_cleanup_helper import (
+    delete_stale_media_and_thumbnail,
+    normalize_restored_media_path,
+)
 from Features.Repositories.Interfaces import INewlyAcquiredBookRepository
 
 class NewlyAcquiredBookRepository(INewlyAcquiredBookRepository):
@@ -104,8 +107,18 @@ class NewlyAcquiredBookRepository(INewlyAcquiredBookRepository):
         except NewlyAcquiredBook.DoesNotExist:
             return None
 
-    def create(self, data: dict, files: dict = None) -> Any:
-        clean_data = {k: v for k, v in data.items() if k != 'cover_image' or hasattr(v, 'read')}
+    def create(self, data: dict, files: dict = None, allow_existing_cover_path: bool = False) -> Any:
+        clean_data = {}
+        for key, value in data.items():
+            if key == 'cover_image':
+                if hasattr(value, 'read'):
+                    clean_data[key] = value
+                elif allow_existing_cover_path and isinstance(value, str):
+                    normalized_path = normalize_restored_media_path(value)
+                    if normalized_path:
+                        clean_data[key] = normalized_path
+                continue
+            clean_data[key] = value
         book = NewlyAcquiredBook(**clean_data)
         if files and 'cover_image' in files and files['cover_image']:
             book.cover_image = files['cover_image']

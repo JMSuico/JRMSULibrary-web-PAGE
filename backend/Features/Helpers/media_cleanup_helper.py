@@ -2,8 +2,69 @@
 """Shared helper for safely deleting replaced local/S3 media files and `_thumb.webp` sidecars."""
 
 import os
+from typing import Any
+from urllib.parse import unquote
 from django.conf import settings
 from django.core.files.storage import default_storage
+
+
+MEDIA_SNAPSHOT_FIELD_NAMES = frozenset({
+    "cover_image",
+    "image",
+    "file",
+    "photo",
+    "access_file",
+})
+
+_INVALID_MEDIA_PLACEHOLDERS = frozenset({"", "null", "none", "undefined"})
+_FORBIDDEN_MEDIA_SCHEMES = ("http://", "https://", "javascript:", "data:", "file:")
+
+
+def normalize_restored_media_path(value: Any) -> Any:
+    """Normalize a serialized media URL or relative storage path safely for ORM restore.
+
+    - Extracts and URL-decodes the relative storage path when `/media/` is present.
+    - Rejects placeholders, external URLs, null bytes, Windows drive prefixes, and `..` traversal
+      by returning `""` (safe for both nullable and non-null Django FileField/ImageField columns).
+    """
+    if value is None or not isinstance(value, str):
+        return value
+
+    raw = value.strip()
+    if raw.lower() in _INVALID_MEDIA_PLACEHOLDERS:
+        return ""
+
+    if "/media/" in raw:
+        relative_part = raw.split("/media/")[-1]
+        without_query = relative_part.split("?", 1)[0].split("#", 1)[0]
+        candidate = unquote(without_query)
+    else:
+        without_query = raw.split("?", 1)[0].split("#", 1)[0]
+        candidate = without_query
+
+    normalized = candidate.strip().replace("\\", "/").lstrip("/")
+    lowered = normalized.lower()
+
+    if lowered in _INVALID_MEDIA_PLACEHOLDERS:
+        return ""
+    if any(lowered.startswith(scheme) for scheme in _FORBIDDEN_MEDIA_SCHEMES):
+        return ""
+    if "\x00" in normalized or ".." in normalized.split("/"):
+        return ""
+    if len(normalized) >= 2 and normalized[1] == ":":
+        return ""
+
+    return normalized
+
+
+def clean_snapshot_media_dict(snapshot: dict) -> dict:
+    """Return a shallow copy of a Recycle Bin snapshot with only media fields normalized."""
+    cleaned = dict(snapshot)
+    cleaned.pop("id", None)
+    for key in MEDIA_SNAPSHOT_FIELD_NAMES:
+        if key in cleaned and isinstance(cleaned[key], str):
+            cleaned[key] = normalize_restored_media_path(cleaned[key])
+    return cleaned
 
 
 def thumb_sidecar_name(image_name: str) -> str:

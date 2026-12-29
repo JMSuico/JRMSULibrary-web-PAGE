@@ -11,6 +11,12 @@ class IRecycleBinRepository:
     def get_by_id(self, id: int) -> Optional[Any]:
         pass
 
+    def get_by_id_for_update(self, id: int) -> Optional[Any]:
+        pass
+
+    def batch_exists(self, batch_id: int) -> bool:
+        pass
+
     def create(self, original_id: int, source_module: str, item_name: str, data_snapshot: dict, user_id: int = None) -> Any:
         pass
 

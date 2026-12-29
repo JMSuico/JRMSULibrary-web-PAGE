@@ -1,8 +1,13 @@
 # [Layer: Repositories/Implementations] — recycle_bin_repository.py
+import logging
 from typing import List, Optional, Any
 from datetime import timedelta
 from django.utils import timezone
 from Features.Data.Models import RecycleBin
+from Features.Helpers.media_cleanup_helper import (
+    clean_snapshot_media_dict,
+    normalize_restored_media_path,
+)
 from Features.Repositories.Interfaces import IRecycleBinRepository
 
 from Features.Data.Models.acquisition_batch_model import AcquisitionBatch
@@ -16,13 +21,13 @@ from Features.Data.Models.contact_message_model import ContactMessage
 from Features.Data.Models.personnel_model import Personnel
 from Features.Data.Models.research_reference_model import ResearchReference
 
+logger = logging.getLogger(__name__)
+
+
 class RecycleBinRepository(IRecycleBinRepository):
     @staticmethod
     def _clean_media_value(val: Any) -> Any:
-        if isinstance(val, str) and '/media/' in val:
-            cleaned = val.split('/media/')[-1]
-            return cleaned.split('?', 1)[0].split('#', 1)[0]
-        return val
+        return normalize_restored_media_path(val)
 
     def _auto_purge_if_due(self) -> None:
         from django.core.cache import cache
@@ -42,6 +47,12 @@ class RecycleBinRepository(IRecycleBinRepository):
 
     def get_by_id(self, id: int) -> Optional[Any]:
         return RecycleBin.objects.filter(id=id).first()
+
+    def get_by_id_for_update(self, id: int) -> Optional[Any]:
+        return RecycleBin.objects.select_for_update().filter(id=id).first()
+
+    def batch_exists(self, batch_id: int) -> bool:
+        return AcquisitionBatch.objects.filter(id=batch_id).exists()
 
     def create(self, original_id: int, source_module: str, item_name: str, data_snapshot: dict, user_id: int = None) -> Any:
         safe_item_name = str(item_name or "Deleted Item")[:300]
@@ -66,16 +77,10 @@ class RecycleBinRepository(IRecycleBinRepository):
         return deleted_count
 
     def restore_entity(self, item: Any) -> bool:
-        def _clean_urls(snap_dict):
-            for k, v in snap_dict.items():
-                snap_dict[k] = self._clean_media_value(v)
-            return snap_dict
-
         try:
             if item.source_module == 'BATCH':
-                snap = _clean_urls(dict(item.data_snapshot))
+                snap = clean_snapshot_media_dict(item.data_snapshot)
                 books_data = snap.pop('books', [])
-                snap.pop('id', None)
                 snap.pop('is_display_batch', None)
 
                 batch = AcquisitionBatch.objects.create(
@@ -98,94 +103,105 @@ class RecycleBinRepository(IRecycleBinRepository):
                     if cover_val:
                         create_kwargs['cover_image'] = cover_val
                     NewlyAcquiredBook.objects.create(**create_kwargs)
+                return True
+
             elif item.source_module == 'CMS_CONTENT':
-                snap = _clean_urls(dict(item.data_snapshot))
-                snap.pop('id', None)
+                snap = clean_snapshot_media_dict(item.data_snapshot)
+                snap.pop('updated_at', None)
                 PageContent.objects.create(**snap)
-                
+                return True
+
             elif item.source_module == 'CMS_IMAGE':
-                snap = _clean_urls(dict(item.data_snapshot))
-                snap.pop('id', None)
+                snap = clean_snapshot_media_dict(item.data_snapshot)
                 PageImage.objects.create(**snap)
+                return True
 
             elif item.source_module == 'CMS_LINK':
-                snap = _clean_urls(dict(item.data_snapshot))
-                snap.pop('id', None)
+                snap = clean_snapshot_media_dict(item.data_snapshot)
                 ManagedLink.objects.create(**snap)
+                return True
 
             elif item.source_module == 'CMS_FILE':
-                snap = _clean_urls(dict(item.data_snapshot))
-                snap.pop('id', None)
+                snap = clean_snapshot_media_dict(item.data_snapshot)
+                snap.pop('uploaded_at', None)
                 ManagedFile.objects.create(**snap)
+                return True
 
             elif item.source_module == 'PERSONNEL':
-                snap = _clean_urls(dict(item.data_snapshot))
-                snap.pop('id', None)
+                snap = clean_snapshot_media_dict(item.data_snapshot)
                 snap.pop('photo_version', None)
                 snap.pop('updated_at', None)
                 Personnel.objects.create(**snap)
+                return True
 
             elif item.source_module == 'RESEARCH_REF':
-                snap = _clean_urls(dict(item.data_snapshot))
-                snap.pop('id', None)
+                snap = clean_snapshot_media_dict(item.data_snapshot)
                 snap.pop('created_at', None)
                 snap.pop('updated_at', None)
                 ResearchReference.objects.create(**snap)
+                return True
 
             elif item.source_module == 'ERESOURCE_DEPT':
                 def restore_dept(dept_snap, parent_id=None):
-                    snap = _clean_urls(dict(dept_snap))
-                    snap.pop('id', None)
+                    snap = clean_snapshot_media_dict(dept_snap)
                     children_data = snap.pop('children', [])
                     files_data = snap.pop('files', [])
-                    
+
                     if parent_id is None:
                         p_id = snap.pop('parent', None)
                         if p_id and EResourceDepartment.objects.filter(id=p_id).exists():
                             parent_id = p_id
                     else:
                         snap.pop('parent', None)
-                    
+
                     dept = EResourceDepartment.objects.create(parent_id=parent_id, **snap)
-                    
-                    # Restore files
+
                     for file_snap in files_data:
-                        f_snap = _clean_urls(dict(file_snap))
-                        f_snap.pop('id', None)
+                        f_snap = clean_snapshot_media_dict(file_snap)
                         f_snap.pop('department', None)
                         f_snap.pop('created_at', None)
                         f_snap.pop('updated_at', None)
                         EResourceFile.objects.create(department=dept, **f_snap)
-                        
-                    # Restore sub-departments recursively
+
                     for child_snap in children_data:
                         restore_dept(child_snap, parent_id=dept.id)
-                        
+
                     return dept
 
                 restore_dept(item.data_snapshot)
+                return True
 
             elif item.source_module == 'ERESOURCE_FILE':
-                snap = _clean_urls(dict(item.data_snapshot))
-                snap.pop('id', None)
+                snap = clean_snapshot_media_dict(item.data_snapshot)
                 snap.pop('children', None)
                 snap.pop('files', None)
                 snap.pop('created_at', None)
                 snap.pop('updated_at', None)
-                
+
                 dept_id = snap.pop('department', None)
-                if dept_id:
-                    dept = EResourceDepartment.objects.filter(id=dept_id).first()
-                    if dept:
-                        EResourceFile.objects.create(department=dept, **snap)
+                if not dept_id:
+                    logger.warning("Cannot restore EResourceFile #%s: missing parent department id.", item.id)
+                    return False
+                dept = EResourceDepartment.objects.filter(id=dept_id).first()
+                if not dept:
+                    logger.warning(
+                        "Cannot restore EResourceFile #%s: parent department #%s no longer exists.",
+                        item.id,
+                        dept_id,
+                    )
+                    return False
+                EResourceFile.objects.create(department=dept, **snap)
+                return True
 
             elif item.source_module == 'CONTACT_MSG':
-                snap = _clean_urls(dict(item.data_snapshot))
-                snap.pop('id', None)
+                snap = clean_snapshot_media_dict(item.data_snapshot)
                 snap.pop('attachments', None)
+                snap.pop('created_at', None)
                 ContactMessage.objects.create(**snap)
-                
-            return True
-        except Exception as e:
-            print(f"Restore failed in ORM: {e}")
+                return True
+
+            logger.warning("Unsupported RecycleBin source_module=%r on item #%s.", item.source_module, item.id)
+            return False
+        except Exception:
+            logger.exception("Restore failed in ORM for RecycleBin item #%s (%s).", getattr(item, 'id', None), getattr(item, 'source_module', None))
             return False
