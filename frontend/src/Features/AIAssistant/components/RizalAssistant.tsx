@@ -11,6 +11,7 @@ import {
 import { ensureCsrfToken } from '@/src/Libs/apiClient';
 import { useDraggableBubble } from '@/src/Hooks/useDraggableBubble';
 import { useCachedQuery } from '@/src/Hooks/useCachedQuery';
+import { useServerStandby } from '@/src/Hooks/useServerStandby';
 import { renderMessageContent } from './rizalMarkdown';
 import { RizalInlineForms, type ChatFlowState } from './RizalInlineForms';
 
@@ -27,6 +28,7 @@ interface RizalAssistantProps {
 }
 
 export const RizalAssistant: React.FC<RizalAssistantProps> = ({ isHidden = false }) => {
+  const { isStandby } = useServerStandby();
   const [isExpanded, setIsExpanded] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [videoMode, setVideoMode] = useState<'waving' | 'reading'>('waving');
@@ -102,6 +104,11 @@ export const RizalAssistant: React.FC<RizalAssistantProps> = ({ isHidden = false
       return;
     }
 
+    if (isStandby) {
+      setIsClaudeGreenLight(false);
+      return;
+    }
+
     void aiApi.prewarmCsrf();
     let isCancelled = false;
     void aiApi.getStatus().then((status) => {
@@ -113,7 +120,7 @@ export const RizalAssistant: React.FC<RizalAssistantProps> = ({ isHidden = false
     return () => {
       isCancelled = true;
     };
-  }, [isExpanded]);
+  }, [isExpanded, isStandby]);
 
   // Abort on component unmount
   useEffect(() => {
@@ -287,7 +294,7 @@ export const RizalAssistant: React.FC<RizalAssistantProps> = ({ isHidden = false
 
   const handleChatTextSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!chatInput.trim() || isTyping) return;
+    if (isStandby || !chatInput.trim() || isTyping) return;
 
     const userMsg = chatInput.trim();
     const currentHistory = chatMessages; // capture current state to send to backend
@@ -681,7 +688,7 @@ export const RizalAssistant: React.FC<RizalAssistantProps> = ({ isHidden = false
 
             {/* AI Chat Input Box */}
             <div className="p-3 bg-white border-t border-gray-100 flex flex-col gap-3">
-              {chatFlowState === 'suggestions' && !isTyping && (
+              {!isStandby && chatFlowState === 'suggestions' && !isTyping && (
                 <div className="grid grid-cols-2 gap-2 animate-fade-in">
                   <button onClick={() => handleSuggestionClick('email')} className="flex items-center justify-center gap-2 bg-white text-navy-mid hover:bg-gold-light/20 border border-navy-mid/20 rounded-xl px-3 py-2 text-xs font-semibold transition-colors shadow-sm">
                     <Mail size={14} /> Send an Email
@@ -696,20 +703,42 @@ export const RizalAssistant: React.FC<RizalAssistantProps> = ({ isHidden = false
                   )}
                 </div>
               )}
+              {isStandby && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="rounded-xl bg-[#001655]/5 border border-[#001655]/15 px-3 py-2 text-xs text-navy-dark leading-relaxed"
+                >
+                  Dr. Rizal AI, email, and room reservations are offline after hours (7:00 PM - 7:00 AM &amp; weekends PHT). Full services resume Monday-Friday at 7:00 AM.
+                </div>
+              )}
               <form onSubmit={handleChatTextSubmit} className="flex gap-2">
                 <input
                   type="text"
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
                   maxLength={4000}
-                  placeholder={isTyping ? "Type your next message..." : "Ask me anything..."}
+                  disabled={isStandby}
+                  placeholder={
+                    isStandby
+                      ? "Offline after hours (Mon-Fri, 7:00 AM - 7:00 PM PHT)"
+                      : isTyping
+                        ? "Type your next message..."
+                        : "Ask me anything..."
+                  }
                   className="flex-1 bg-gray-50 border border-gray-200 rounded-full px-4 py-2 text-sm focus:outline-none focus:border-navy-mid/30 focus:ring-1 focus:ring-navy-mid/30 transition-all"
                 />
                 <button
                   type="submit"
-                  disabled={!chatInput.trim() || isTyping}
+                  disabled={isStandby || !chatInput.trim() || isTyping}
                   className="w-9 h-9 rounded-full bg-navy-mid text-white flex items-center justify-center hover:bg-navy-dark transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-navy-mid shrink-0"
-                  title={isTyping ? "Please wait for Dr. Rizal to finish responding" : "Send message"}
+                  title={
+                    isStandby
+                      ? "Offline after hours (Mon-Fri, 7:00 AM - 7:00 PM PHT)"
+                      : isTyping
+                        ? "Please wait for Dr. Rizal to finish responding"
+                        : "Send message"
+                  }
                 >
                   <span className="material-symbols-outlined text-[18px] ml-1">send</span>
                 </button>

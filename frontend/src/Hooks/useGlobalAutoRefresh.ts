@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { apiClient } from '@/src/Libs/apiClient';
+import { getServerStandbySnapshot, subscribeServerStandby } from '@/src/Libs/serverStandby';
 
 /**
  * useGlobalAutoRefresh - A hook to automatically poll for global site updates and server status.
@@ -29,10 +30,35 @@ export function useGlobalAutoRefresh(intervalMs: number = 10000, onlyOnReconnect
     // Attempting to connect floods the network with reconnect attempts.
     // We detect cloud hostnames and skip WS entirely, relying on HTTP polling instead.
     const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
-    const isCloudFreeTier = hostname.includes('onrender.com') || hostname.includes('vercel.app');
+    const isCloudFreeTier =
+      hostname.includes('onrender.com') ||
+      hostname.includes('vercel.app') ||
+      hostname.includes('pages.dev');
+
+    const closeActiveSocket = () => {
+      if (wsRetryTimeoutId) {
+        clearTimeout(wsRetryTimeoutId);
+        wsRetryTimeoutId = null;
+      }
+      if (ws) {
+        const socketToClose = ws;
+        ws = null;
+        isWsConnected = false;
+        socketToClose.onopen = null;
+        socketToClose.onmessage = null;
+        socketToClose.onerror = null;
+        socketToClose.onclose = null;
+        if (
+          socketToClose.readyState === WebSocket.OPEN ||
+          socketToClose.readyState === WebSocket.CONNECTING
+        ) {
+          socketToClose.close();
+        }
+      }
+    };
 
     const connectWs = () => {
-      if (!isActive || isCloudFreeTier || circuitOpen) return; // Skip when inactive, on cloud free tier, or circuit open
+      if (!isActive || isCloudFreeTier || circuitOpen || getServerStandbySnapshot().isStandby) return; // Skip when inactive, on cloud free tier, circuit open, or server in standby
       if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
 
       if (wsRetryTimeoutId) {
@@ -94,7 +120,7 @@ export function useGlobalAutoRefresh(intervalMs: number = 10000, onlyOnReconnect
         if (hadConnected || !event.wasClean) {
           wasDisconnected = true;
         }
-        if (!isActive) return;
+        if (!isActive || getServerStandbySnapshot().isStandby) return;
 
         if (retries >= MAX_WS_RETRIES) {
           circuitOpen = true;
@@ -127,6 +153,10 @@ export function useGlobalAutoRefresh(intervalMs: number = 10000, onlyOnReconnect
         timeoutId = null;
       }
 
+      if (getServerStandbySnapshot().isStandby) {
+        return;
+      }
+
       if (!isPollInFlight && !isWsConnected && document.visibilityState === 'visible') {
         isPollInFlight = true;
         try {
@@ -149,20 +179,26 @@ export function useGlobalAutoRefresh(intervalMs: number = 10000, onlyOnReconnect
             }
           }
         } catch (e) {
-          console.warn('[GlobalAutoRefresh] Server appears offline or unreachable:', e);
+          if (!getServerStandbySnapshot().isStandby) {
+            console.warn('[GlobalAutoRefresh] Server appears offline or unreachable:', e);
+          }
           wasDisconnected = true;
         } finally {
           isPollInFlight = false;
         }
       }
 
-      if (isActive) timeoutId = setTimeout(checkUpdate, intervalMs);
+      if (isActive && !getServerStandbySnapshot().isStandby) {
+        timeoutId = setTimeout(checkUpdate, intervalMs);
+      }
     };
 
-    timeoutId = setTimeout(checkUpdate, intervalMs);
+    if (!getServerStandbySnapshot().isStandby) {
+      timeoutId = setTimeout(checkUpdate, intervalMs);
+    }
 
     const resetWsAndPoll = (forcePoll: boolean) => {
-      if (!isActive) return;
+      if (!isActive || getServerStandbySnapshot().isStandby) return;
       retries = 0;
       circuitOpen = false;
       const shouldPoll = forcePoll || !isWsConnected;
@@ -177,6 +213,23 @@ export function useGlobalAutoRefresh(intervalMs: number = 10000, onlyOnReconnect
         checkUpdate();
       }
     };
+
+    let wasInStandby = getServerStandbySnapshot().isStandby;
+    const unsubscribeStandby = subscribeServerStandby((standbySnapshot) => {
+      if (!isActive) return;
+      if (standbySnapshot.isStandby) {
+        wasInStandby = true;
+        wasDisconnected = true;
+        closeActiveSocket();
+        if (timeoutId) {
+          clearTimeout(timeoutId);
+          timeoutId = null;
+        }
+      } else if (wasInStandby) {
+        wasInStandby = false;
+        resetWsAndPoll(true);
+      }
+    });
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
@@ -193,24 +246,11 @@ export function useGlobalAutoRefresh(intervalMs: number = 10000, onlyOnReconnect
 
     return () => {
       isActive = false;
+      unsubscribeStandby();
       if (timeoutId) clearTimeout(timeoutId);
-      if (wsRetryTimeoutId) clearTimeout(wsRetryTimeoutId);
+      closeActiveSocket();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('online', handleOnline);
-      if (ws) {
-        const socketToClose = ws;
-        ws = null;
-        socketToClose.onopen = null;
-        socketToClose.onmessage = null;
-        socketToClose.onerror = null;
-        socketToClose.onclose = null;
-        if (
-          socketToClose.readyState === WebSocket.OPEN ||
-          socketToClose.readyState === WebSocket.CONNECTING
-        ) {
-          socketToClose.close();
-        }
-      }
     };
   }, [intervalMs, onlyOnReconnect]);
 }

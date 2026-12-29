@@ -1,0 +1,6 @@
+name = "jrmsu-library-night-standby"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+STANDBY_PAGES_ORIGIN = "https://jrmsu-library-standby.pages.dev"

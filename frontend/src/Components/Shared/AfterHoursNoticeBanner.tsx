@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Moon, X } from 'lucide-react';
+import { useServerStandby } from '@/src/Hooks/useServerStandby';
 
 const DISMISS_STORAGE_KEY = 'jrmsu_after_hours_notice_dismissed';
 
@@ -20,8 +21,10 @@ export function isLibraryAfterHours(now: Date = new Date()): boolean {
     const isNighttime = hour < 7 || hour >= 19;
     return isWeekend || isNighttime;
   } catch {
-    const fallbackHour = now.getHours();
-    const fallbackDay = now.getDay();
+    const phMs = now.getTime() + 8 * 60 * 60 * 1000;
+    const phDate = new Date(phMs);
+    const fallbackHour = phDate.getUTCHours();
+    const fallbackDay = phDate.getUTCDay();
     return fallbackDay === 0 || fallbackDay === 6 || fallbackHour < 7 || fallbackHour >= 19;
   }
 }
@@ -31,6 +34,7 @@ interface AfterHoursNoticeBannerProps {
 }
 
 export const AfterHoursNoticeBanner: React.FC<AfterHoursNoticeBannerProps> = ({ isHidden = false }) => {
+  const { isStandby, message: standbyMessage } = useServerStandby();
   const [isAfterHours, setIsAfterHours] = useState<boolean>(() => isLibraryAfterHours());
   const [isDismissed, setIsDismissed] = useState<boolean>(() => {
     try {
@@ -49,9 +53,18 @@ export const AfterHoursNoticeBanner: React.FC<AfterHoursNoticeBannerProps> = ({ 
     return () => window.clearInterval(intervalId);
   }, []);
 
-  if (isHidden || !isAfterHours || isDismissed) {
+  if (isHidden || isDismissed || (!isAfterHours && !isStandby)) {
     return null;
   }
+
+  const isDaytimeStandby = isStandby && !isAfterHours;
+  const noticeHeading = isDaytimeStandby
+    ? 'Server Standby Notice: '
+    : 'After-Hours Notice (7:00 PM – 7:00 AM & Weekends): ';
+  const noticeBody = isDaytimeStandby
+    ? standbyMessage?.trim() ||
+      "Live library services, database lookups, and Dr. Rizal AI are temporarily unavailable while the campus server is offline. You may continue browsing the website's rendered pages."
+    : "Live library services, database lookups, and Dr. Rizal AI are temporarily unavailable while the campus server is offline, but you may continue browsing the website's rendered pages. Full services resume at 7:00 AM, Monday–Friday (PHT).";
 
   const handleDismiss = () => {
     try {
@@ -74,14 +87,14 @@ export const AfterHoursNoticeBanner: React.FC<AfterHoursNoticeBannerProps> = ({ 
         </div>
 
         <p className="flex-1 text-xs sm:text-sm leading-relaxed text-white/95">
-          <span className="font-semibold text-[#C9A84C]">After-Hours Notice (7:00 PM – 7:00 AM &amp; Weekends): </span>
-          Live library services, database lookups, and Dr. Rizal AI are temporarily unavailable while the campus server is offline, but you may continue browsing the website&apos;s rendered pages. Full services resume at 7:00 AM, Monday–Friday (PST).
+          <span className="font-semibold text-[#C9A84C]">{noticeHeading}</span>
+          {noticeBody}
         </p>
 
         <button
           type="button"
           onClick={handleDismiss}
-          aria-label="Dismiss after-hours notice"
+          aria-label={isDaytimeStandby ? 'Dismiss server standby notice' : 'Dismiss after-hours notice'}
           className="flex-shrink-0 p-1.5 rounded-lg text-white/75 hover:text-white hover:bg-white/10 transition-colors focus-visible:outline-2 focus-visible:outline-[#C9A84C]"
         >
           <X className="w-4 h-4" aria-hidden="true" />
